@@ -1569,6 +1569,10 @@ class PlanillasController extends RRHHBaseController
                         $emp['fecha_ingreso'] ?? null,
                         $ctx, $fechaInicio, $fechaFin
                     );
+
+                    // Re-aplicar movimientos manuales (comision, bonificacion_manual)
+                    // que no pasan por calcularLinea y quedan en 0 tras el update.
+                    $this->ajustarLineaTrasMov($id, $empleadoId);
                 } else {
                     $linea->update(['estado' => 'activo']);
                 }
@@ -1859,9 +1863,18 @@ class PlanillasController extends RRHHBaseController
 
                 $this->svc->snapshotMovimientos($id, $empleadosRows, $ctx, $fechaInicio, $fechaFin, $exclusionesIds);
 
-                // Para empleados con ajuste_dias manual, re-aplicar movimientos manuales
-                // (bonif, comision, etc.) que no pasan por calcularLinea
-                foreach (array_keys($ajusteDiasMap) as $eidAdj) {
+                // Re-aplicar movimientos manuales (comision, bonificacion_manual, ajuste_dias)
+                // que no pasan por calcularLinea y quedan en 0 tras recrear las lineas.
+                $idsConManuales = DB::connection('rrhh')
+                    ->table('planilla_movimientos')
+                    ->where('planilla_id', $id)
+                    ->where('estado', 'activo')
+                    ->whereIn('tipo', ['ajuste_dias', 'bonificacion_manual', 'comision'])
+                    ->pluck('empleado_id')
+                    ->unique()
+                    ->all();
+
+                foreach ($idsConManuales as $eidAdj) {
                     $this->ajustarLineaTrasMov($id, (int) $eidAdj);
                 }
 
