@@ -129,9 +129,10 @@ class PlanillaSalariosService
             return $aniversario;
         }
 
-        // Caso 2 — diferido: aniversario en quincena pasada reciente con 0 días
+        // Caso 2 — diferido: aniversario en quincena pasada reciente sin pago
+        // Ventana de 90 días (≈3 quincenas) para cubrir licencias prolongadas.
         if ($diasLab > 0 && $eid > 0 && $aniversario->lt($fechaInicio)) {
-            if ((int) $aniversario->diffInDays($fechaInicio) <= 62) {
+            if ((int) $aniversario->diffInDays($fechaInicio) <= 90) {
                 // ¿Ya se realizó el pago de prima este año?
                 $yaPagado = DB::connection('rrhh')
                     ->table('planilla_movimientos')
@@ -142,7 +143,7 @@ class PlanillaSalariosService
                     ->exists();
 
                 if (!$yaPagado) {
-                    // ¿El aniversario cayó en una quincena donde el empleado tuvo 0 días?
+                    // Criterio A: quincena con 0 días que cubre el aniversario
                     $enQuincenaSinDias = DB::connection('rrhh')
                         ->table('planilla_lineas as pl')
                         ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
@@ -154,7 +155,17 @@ class PlanillaSalariosService
                         ->where('p.fecha_fin', '>=', $aniversario->toDateString())
                         ->exists();
 
-                    if ($enQuincenaSinDias) {
+                    // Criterio B: incapacidad o permiso sin goce registrado que cubra el aniversario
+                    // (aplica cuando el empleado fue excluido de planillas durante la licencia)
+                    $enLicencia = !$enQuincenaSinDias && DB::connection('rrhh')
+                        ->table('incapacidades')
+                        ->where('empleado_id', $eid)
+                        ->where('fecha_inicio', '<=', $aniversario->toDateString())
+                        ->where('fecha_fin', '>=', $aniversario->toDateString())
+                        ->whereNotIn('estado', ['rechazado', 'cancelado'])
+                        ->exists();
+
+                    if ($enQuincenaSinDias || $enLicencia) {
                         return $aniversario;
                     }
                 }
