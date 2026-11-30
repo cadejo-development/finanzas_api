@@ -1102,7 +1102,7 @@ class PlanillasController extends RRHHBaseController
 
         $data = $request->validate([
             'empleado_id' => 'required|integer',
-            'tipo'        => 'required|in:horas_extras,nocturnidad,pago_vacaciones,bonificacion_manual,comision,ajuste_dias',
+            'tipo'        => 'required|in:horas_extras,nocturnidad,pago_vacaciones,bonificacion_manual,comision,ajuste_dias,asueto_manual,otro_ingreso',
             'concepto'    => 'required|string|max:255',
             'horas'       => 'nullable|numeric|min:0.01',
             'dias'        => 'nullable|numeric|min:0',
