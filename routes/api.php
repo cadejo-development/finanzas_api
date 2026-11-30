@@ -897,6 +897,7 @@ Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh
     Route::delete('departamentos/{id}/jefe',                 [DepartamentosController::class, 'quitarJefe']);
     Route::get('empleados',                                  [DepartamentosController::class, 'todosEmpleados']);
     Route::get('sucursales',                                 [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'sucursales']);
+    Route::get('tipos-contrato',                             [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'tiposContrato']);
     Route::post('nuevo-colaborador', [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'store'])->middleware('role:rrhh_admin');
     Route::get('empleados/inactivos',                        [DepartamentosController::class, 'empleadosInactivos']);
 
