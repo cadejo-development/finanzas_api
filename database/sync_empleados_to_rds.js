@@ -91,6 +91,14 @@ const BANCO_NAMES = {
 // Brilo empEstadoCivil (int) → valor de nuestro sistema
 const ESTADO_CIVIL = { 0: 'soltero', 1: 'casado', 2: 'divorciado', 3: 'viudo', 5: 'acompañado' };
 
+// Brilo empNivelAcademico (int) → nivel
+const NIVEL_ACADEMICO_MAP = {
+  1: 'primaria', 2: 'bachillerato', 3: 'tecnico',
+  4: 'universitario', 5: 'posgrado', 6: 'maestria', 7: 'doctorado',
+};
+
+const bool = v => v == null ? null : (v === 1 || v === true);
+
 // ── Mapeo depCodigo → codigo sucursal ─────────────────────────────────────────
 const DEP_SUCURSAL_MAP = {
   'C_Administración': 'SUC-CM',
@@ -197,7 +205,7 @@ ORDER BY c.crgCodigo
 const Q_EXPEDIENTE = `
 SELECT
   e.empCodigo,
-  -- Datos personales
+  -- Datos personales base
   e.empFechaNacimiento,
   e.empSexo,
   e.empEstadoCivil,
@@ -205,6 +213,24 @@ SELECT
   e.empLugarNacimiento,
   e.empProfesionDUI,
   e.empNivelAcademico,
+  -- Datos personales extendidos
+  e.empNomPadre, e.empNomMadre, e.empNomConyugePareja,
+  e.empEstaturaMts, e.empPesoLbs,
+  e.empSenalesEspeciales,
+  e.empEsDiscapacitado, e.empDiscapacidad,
+  e.empNumSeguroVida,
+  e.empNumANSP, e.empFechaTituloANSP,
+  -- Certificaciones
+  e.empTieneConstanciaMedica, e.empFechaConstanciaMedica,
+  e.empTieneConstanciaPsicologica, e.empFechaConstanciaPsicologica,
+  e.empTienePruebaPoligrafo, e.empTienePruebaAlcohol, e.empCapacitadoAgnSeg,
+  e.empFuePolicia, e.empNumEnInstPolicial, e.empFecRepPolicia,
+  e.empTieneSolvenciaPolicia, e.empFechaSolvenciaPolicial,
+  e.empTieneConstAntecPenales, e.empFechaAntecedentesPenales,
+  e.empCetificadoEstudioEsOriginal,
+  -- Documentos: licencia conducir / portación arma
+  e.empNumLicenciaConducir, e.empFechaVencLicenciaConducir,
+  e.empNumLicPortacionArma, e.empFecVencLicPortacionArma,
   -- Contactos
   e.empCelular,
   e.empTelCasa,
@@ -213,7 +239,7 @@ SELECT
   -- Banco
   e.empNumCuentaBco,
   e.bcoId,
-  -- Documentos
+  -- Documentos base
   e.empISSS,
   e.empNumIPR,
   e.empNIT,
@@ -447,12 +473,13 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
   }
 
   // 4. Cargar estado actual de rrhh_db (tras cleanup)
-  const [dpRows, docsRows, contRows, bancoRows, dirRows] = await Promise.all([
-    pgRrhh.query('SELECT empleado_id, fecha_nacimiento, genero, estado_civil, lugar_nacimiento, grupo_sanguineo, profesion, domicilio, nacionalidad FROM expediente_datos_personales'),
+  const [dpRows, docsRows, contRows, bancoRows, dirRows, certRows] = await Promise.all([
+    pgRrhh.query('SELECT empleado_id, fecha_nacimiento, genero, estado_civil, lugar_nacimiento, grupo_sanguineo, profesion, domicilio, nacionalidad, nombre_padre, nombre_madre, nombre_conyuge, estatura_mts, peso_lbs, senales_especiales, es_discapacitado, tipo_discapacidad, num_seguro_vida, num_ansp, fecha_titulo_ansp, nivel_academico FROM expediente_datos_personales'),
     pgRrhh.query('SELECT id, empleado_id, tipo, numero, lugar_exp_texto, lugar_exp_municipio_id, fecha_emision, fecha_vencimiento FROM expediente_documentos'),
     pgRrhh.query('SELECT empleado_id, tipo, valor, es_emergencia FROM expediente_contactos'),
     pgRrhh.query('SELECT empleado_id, numero_cuenta FROM expediente_cuentas_banco'),
     pgRrhh.query('SELECT id, empleado_id, municipio_id, distrito_id, departamento_id FROM expediente_direcciones'),
+    pgRrhh.query('SELECT empleado_id FROM expediente_certificaciones'),
   ]);
 
   const dpMap = {};
@@ -463,6 +490,8 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
   docsRows.rows.filter(d => d.tipo === 'dui').forEach(d => {
     duiMap[d.empleado_id] = { id: d.id, lugar: d.lugar_exp_texto, muniId: d.lugar_exp_municipio_id, fecha: d.fecha_emision, venc: d.fecha_vencimiento };
   });
+
+  const certSet = new Set(certRows.rows.map(r => Number(r.empleado_id)));
 
   // Dedup contactos por VALOR (no por tipo+valor): evita duplicar mismo número con distinto tipo
   // Todos los IDs normalizados a Number para que Set/Map funcionen con los bigint de empleados.id
@@ -480,7 +509,7 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
     if ((!d.municipio_id || !d.distrito_id) && !dirSinGeo.has(eid)) dirSinGeo.set(eid, d.id);
   }
 
-  let dpActualiz = 0, docsIns = 0, duiActualiz = 0, contIns = 0, bancoIns = 0, dirIns = 0, dirGeoActualiz = 0, sinMatch = 0;
+  let dpActualiz = 0, docsIns = 0, duiActualiz = 0, contIns = 0, bancoIns = 0, dirIns = 0, dirGeoActualiz = 0, certIns = 0, sinMatch = 0;
 
   const ahora = NOW.toISOString();
 
@@ -502,30 +531,64 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
     const grupoSang = clean(emp.empTipoSangre, 10);
     const profesion = clean(emp.empProfesionDUI, 150);
     const domBrilo  = [emp.resMuni, emp.resDpto].filter(Boolean).join(', ') || null;
+    // Extendidos
+    const nomPadre  = clean(emp.empNomPadre, 150);
+    const nomMadre  = clean(emp.empNomMadre, 150);
+    const nomConyug = clean(emp.empNomConyugePareja, 150);
+    const estatura  = emp.empEstaturaMts != null ? parseFloat(emp.empEstaturaMts) : null;
+    const peso      = emp.empPesoLbs     != null ? parseFloat(emp.empPesoLbs)     : null;
+    const senales   = clean(emp.empSenalesEspeciales, 500);
+    const disca     = bool(emp.empEsDiscapacitado);
+    const tDiscap   = clean(emp.empDiscapacidad, 150);
+    const segVida   = clean(emp.empNumSeguroVida, 50);
+    const anspNum   = clean(emp.empNumANSP, 50);
+    const fAnsp     = fmtDate(emp.empFechaTituloANSP);
+    const nivelAcad = NIVEL_ACADEMICO_MAP[emp.empNivelAcademico] ?? null;
 
     if (!dp) {
       // No existe fila → INSERT con todo lo que traiga Brilo
       if (!DRY_RUN) await pgRrhh.query(
         `INSERT INTO expediente_datos_personales
            (empleado_id, fecha_nacimiento, genero, estado_civil, lugar_nacimiento,
-            grupo_sanguineo, profesion, domicilio, nacionalidad, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'salvadoreña',$9,$9)
+            grupo_sanguineo, profesion, domicilio, nacionalidad,
+            nombre_padre, nombre_madre, nombre_conyuge,
+            estatura_mts, peso_lbs, senales_especiales,
+            es_discapacitado, tipo_discapacidad, num_seguro_vida,
+            num_ansp, fecha_titulo_ansp, nivel_academico,
+            created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'salvadoreña',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21)
          ON CONFLICT (empleado_id) DO NOTHING`,
         [empId, fechaNac || null, genero, estadoCiv, lugarNac,
-         grupoSang, profesion, domBrilo, ahora]
+         grupoSang, profesion, domBrilo,
+         nomPadre, nomMadre, nomConyug,
+         estatura, peso, senales,
+         disca, tDiscap, segVida,
+         anspNum, fAnsp, nivelAcad, ahora]
       );
       dpActualiz++;
     } else {
       // Ya existe → solo rellenar campos vacíos (fill-only)
       const updates = {};
-      if (fechaNac  && !dp.fecha_nacimiento)        updates.fecha_nacimiento = fechaNac;
-      if (genero    && !dp.genero?.trim())           updates.genero = genero;
-      if (estadoCiv && !dp.estado_civil?.trim())     updates.estado_civil = estadoCiv;
-      if (lugarNac  && !dp.lugar_nacimiento?.trim()) updates.lugar_nacimiento = lugarNac;
-      if (grupoSang && !dp.grupo_sanguineo?.trim())  updates.grupo_sanguineo = grupoSang;
-      if (profesion && !dp.profesion?.trim())        updates.profesion = profesion;
-      if (domBrilo  && !dp.domicilio?.trim())        updates.domicilio = domBrilo;
-      if (!dp.nacionalidad?.trim())                  updates.nacionalidad = 'salvadoreña';
+      if (fechaNac  && !dp.fecha_nacimiento)         updates.fecha_nacimiento = fechaNac;
+      if (genero    && !dp.genero?.trim())            updates.genero = genero;
+      if (estadoCiv && !dp.estado_civil?.trim())      updates.estado_civil = estadoCiv;
+      if (lugarNac  && !dp.lugar_nacimiento?.trim())  updates.lugar_nacimiento = lugarNac;
+      if (grupoSang && !dp.grupo_sanguineo?.trim())   updates.grupo_sanguineo = grupoSang;
+      if (profesion && !dp.profesion?.trim())         updates.profesion = profesion;
+      if (domBrilo  && !dp.domicilio?.trim())         updates.domicilio = domBrilo;
+      if (!dp.nacionalidad?.trim())                   updates.nacionalidad = 'salvadoreña';
+      if (nomPadre  && !dp.nombre_padre?.trim())      updates.nombre_padre = nomPadre;
+      if (nomMadre  && !dp.nombre_madre?.trim())      updates.nombre_madre = nomMadre;
+      if (nomConyug && !dp.nombre_conyuge?.trim())    updates.nombre_conyuge = nomConyug;
+      if (estatura  != null && dp.estatura_mts == null) updates.estatura_mts = estatura;
+      if (peso      != null && dp.peso_lbs     == null) updates.peso_lbs = peso;
+      if (senales   && !dp.senales_especiales?.trim()) updates.senales_especiales = senales;
+      if (disca     != null && dp.es_discapacitado == null) updates.es_discapacitado = disca;
+      if (tDiscap   && !dp.tipo_discapacidad?.trim()) updates.tipo_discapacidad = tDiscap;
+      if (segVida   && !dp.num_seguro_vida?.trim())   updates.num_seguro_vida = segVida;
+      if (anspNum   && !dp.num_ansp?.trim())          updates.num_ansp = anspNum;
+      if (fAnsp     && !dp.fecha_titulo_ansp)         updates.fecha_titulo_ansp = fAnsp;
+      if (nivelAcad && !dp.nivel_academico?.trim())   updates.nivel_academico = nivelAcad;
 
       if (Object.keys(updates).length) {
         const setCols = Object.keys(updates);
@@ -537,6 +600,43 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
           vals
         );
         dpActualiz++;
+      }
+    }
+
+    // ── Certificaciones (fill-only: solo inserta si no existe fila) ───────────
+    if (!certSet.has(empId)) {
+      const certData = {
+        constancia_medica:            bool(emp.empTieneConstanciaMedica),
+        fecha_constancia_medica:      fmtDate(emp.empFechaConstanciaMedica),
+        constancia_psicologica:       bool(emp.empTieneConstanciaPsicologica),
+        fecha_constancia_psicologica: fmtDate(emp.empFechaConstanciaPsicologica),
+        prueba_poligrafo:             bool(emp.empTienePruebaPoligrafo),
+        prueba_alcohol:               bool(emp.empTienePruebaAlcohol),
+        capacitado_seg:               bool(emp.empCapacitadoAgnSeg),
+        fue_policia:                  bool(emp.empFuePolicia),
+        num_en_inst_policial:         clean(emp.empNumEnInstPolicial, 100),
+        fecha_rep_policia:            fmtDate(emp.empFecRepPolicia),
+        solvencia_policial:           bool(emp.empTieneSolvenciaPolicia),
+        fecha_solvencia_policial:     fmtDate(emp.empFechaSolvenciaPolicial),
+        antecedentes_penales:         bool(emp.empTieneConstAntecPenales),
+        fecha_antecedentes_penales:   fmtDate(emp.empFechaAntecedentesPenales),
+        certificado_estudio_original: bool(emp.empCetificadoEstudioEsOriginal),
+      };
+      const tieneDatos = Object.values(certData).some(v => v != null);
+      if (tieneDatos) {
+        if (!DRY_RUN) {
+          const nonNull = Object.entries(certData).filter(([, v]) => v != null);
+          const cols    = ['empleado_id', ...nonNull.map(([k]) => k), 'aud_usuario', 'created_at', 'updated_at'];
+          const vals    = [empId, ...nonNull.map(([, v]) => v), 'sync:brilo', ahora, ahora];
+          const phs     = vals.map((_, i) => `$${i + 1}`).join(', ');
+          await pgRrhh.query(
+            `INSERT INTO expediente_certificaciones (${cols.join(', ')}) VALUES (${phs})
+             ON CONFLICT (empleado_id) DO NOTHING`,
+            vals
+          );
+          certSet.add(empId);
+        }
+        certIns++;
       }
     }
 
@@ -599,6 +699,30 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
         );
         duiActualiz++;
       }
+    }
+
+    // ── Documentos: licencia de conducir ─────────────────────────────────────
+    const numLic  = clean(emp.empNumLicenciaConducir, 50);
+    if (numLic && !docSet.has(`${empId}:licencia_conducir`)) {
+      if (!DRY_RUN) await pgRrhh.query(
+        `INSERT INTO expediente_documentos (empleado_id, tipo, numero, fecha_vencimiento, notas, created_at, updated_at)
+         VALUES ($1, 'licencia_conducir', $2, $3, 'sync:brilo', $4, $4)`,
+        [empId, numLic, fmtDate(emp.empFechaVencLicenciaConducir), ahora]
+      );
+      docSet.add(`${empId}:licencia_conducir`);
+      docsIns++;
+    }
+
+    // ── Documentos: portación de arma ─────────────────────────────────────────
+    const numArma = clean(emp.empNumLicPortacionArma, 50);
+    if (numArma && !docSet.has(`${empId}:portacion_arma`)) {
+      if (!DRY_RUN) await pgRrhh.query(
+        `INSERT INTO expediente_documentos (empleado_id, tipo, numero, fecha_vencimiento, notas, created_at, updated_at)
+         VALUES ($1, 'portacion_arma', $2, $3, 'sync:brilo', $4, $4)`,
+        [empId, numArma, fmtDate(emp.empFecVencLicPortacionArma), ahora]
+      );
+      docSet.add(`${empId}:portacion_arma`);
+      docsIns++;
     }
 
     // ── Contactos: celular (dedup por valor, no por tipo+valor) ───────────────
@@ -685,6 +809,7 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
   }
 
   log(`Datos personales actualizados   : ${dpActualiz}`);
+  log(`Certificaciones insertadas      : ${certIns}`);
   log(`Documentos insertados           : ${docsIns}`);
   log(`DUI lugar/fecha/id actualizados : ${duiActualiz}`);
   log(`Contactos insertados            : ${contIns}`);

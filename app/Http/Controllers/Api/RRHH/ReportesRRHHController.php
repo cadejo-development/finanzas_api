@@ -1157,15 +1157,14 @@ class ReportesRRHHController extends RRHHBaseController
 
             $empIds = $empleados->pluck('id')->toArray();
 
-            // 2. Documentos desde rrhh (DUI, NIT, ISSS, AFP — uno por tipo, el más reciente)
+            // 2. Documentos desde rrhh
             $docs = DB::connection('rrhh')
                 ->table('expediente_documentos')
                 ->whereIn('empleado_id', $empIds)
-                ->whereIn('tipo', ['dui', 'nit', 'isss', 'afp'])
+                ->whereIn('tipo', ['dui', 'nit', 'isss', 'afp', 'licencia_conducir', 'portacion_arma'])
                 ->orderBy('updated_at', 'desc')
-                ->get(['empleado_id', 'tipo', 'numero', 'entidad_emisora']);
+                ->get(['empleado_id', 'tipo', 'numero', 'entidad_emisora', 'fecha_vencimiento']);
 
-            // Indexar por empleado_id → tipo → primer registro encontrado
             $docsMap = [];
             foreach ($docs as $doc) {
                 $eid  = (int) $doc->empleado_id;
@@ -1175,12 +1174,61 @@ class ReportesRRHHController extends RRHHBaseController
                 }
             }
 
-            // 3. Contratos desde rrhh (para fecha_fin SP e indefinido)
+            // 3. Datos personales extendidos desde rrhh
+            $dpRows = DB::connection('rrhh')
+                ->table('expediente_datos_personales')
+                ->whereIn('empleado_id', $empIds)
+                ->get([
+                    'empleado_id',
+                    'fecha_nacimiento', 'genero', 'estado_civil', 'grupo_sanguineo',
+                    'lugar_nacimiento', 'profesion', 'domicilio', 'nacionalidad',
+                    'nombre_padre', 'nombre_madre', 'nombre_conyuge',
+                    'estatura_mts', 'peso_lbs', 'senales_especiales',
+                    'es_discapacitado', 'tipo_discapacidad',
+                    'num_seguro_vida', 'num_ansp', 'fecha_titulo_ansp', 'nivel_academico',
+                ]);
+            $dpMap = $dpRows->keyBy('empleado_id');
+
+            // 4. Certificaciones desde rrhh
+            $certRows = DB::connection('rrhh')
+                ->table('expediente_certificaciones')
+                ->whereIn('empleado_id', $empIds)
+                ->get([
+                    'empleado_id',
+                    'constancia_medica', 'fecha_constancia_medica',
+                    'constancia_psicologica', 'fecha_constancia_psicologica',
+                    'prueba_poligrafo', 'prueba_alcohol', 'capacitado_seg',
+                    'fue_policia', 'num_en_inst_policial', 'fecha_rep_policia',
+                    'solvencia_policial', 'fecha_solvencia_policial',
+                    'antecedentes_penales', 'fecha_antecedentes_penales',
+                    'certificado_estudio_original',
+                ]);
+            $certMap = $certRows->keyBy('empleado_id');
+
+            // 5. Contactos: celular y emergencia
+            $contactos = DB::connection('rrhh')
+                ->table('expediente_contactos')
+                ->whereIn('empleado_id', $empIds)
+                ->whereIn('tipo', ['celular', 'telefono'])
+                ->orderBy('orden')
+                ->get(['empleado_id', 'tipo', 'valor', 'nombre_contacto', 'es_emergencia']);
+
+            $celularMap   = [];
+            $emergMap     = [];
+            foreach ($contactos as $ct) {
+                $eid = (int) $ct->empleado_id;
+                if ($ct->es_emergencia && !isset($emergMap[$eid])) {
+                    $emergMap[$eid] = $ct;
+                } elseif (!$ct->es_emergencia && !isset($celularMap[$eid])) {
+                    $celularMap[$eid] = $ct;
+                }
+            }
+
+            // 6. Contratos desde rrhh (para fecha_fin SP e indefinido)
             $tipoSP    = TipoContrato::where('es_periodo_prueba', true)->where('activo', true)->first();
             $tipoIndef = TipoContrato::where('es_periodo_prueba', false)->where('activo', true)
                 ->whereNull('duracion_dias')->first();
 
-            // SP: solo necesitamos fecha_fin (inicio viene de empleados.fecha_contrato_sp)
             $contratosSP = $tipoSP
                 ? ContratoEmpleado::whereIn('empleado_id', $empIds)
                     ->where('tipo_contrato_id', $tipoSP->id)
@@ -1189,7 +1237,6 @@ class ReportesRRHHController extends RRHHBaseController
                     ->keyBy('empleado_id')
                 : collect();
 
-            // Indefinido
             $contratosIndef = $tipoIndef
                 ? ContratoEmpleado::whereIn('empleado_id', $empIds)
                     ->where('tipo_contrato_id', $tipoIndef->id)
@@ -1198,38 +1245,95 @@ class ReportesRRHHController extends RRHHBaseController
                     ->keyBy('empleado_id')
                 : collect();
 
-            // 4. Construir filas del maestro
-            $data = $empleados->map(function ($emp) use ($docsMap, $contratosSP, $contratosIndef) {
-                $eid   = (int) $emp->id;
-                $dui   = $docsMap[$eid]['dui']  ?? null;
-                $nit   = $docsMap[$eid]['nit']  ?? null;
-                $isss  = $docsMap[$eid]['isss'] ?? null;
-                $afp   = $docsMap[$eid]['afp']  ?? null;
-                $sp    = $contratosSP->get($eid);
+            // 7. Construir filas del maestro
+            $data = $empleados->map(function ($emp) use (
+                $docsMap, $dpMap, $certMap, $celularMap, $emergMap,
+                $contratosSP, $contratosIndef
+            ) {
+                $eid  = (int) $emp->id;
+                $dui  = $docsMap[$eid]['dui']             ?? null;
+                $nit  = $docsMap[$eid]['nit']             ?? null;
+                $isss = $docsMap[$eid]['isss']            ?? null;
+                $afp  = $docsMap[$eid]['afp']             ?? null;
+                $lic  = $docsMap[$eid]['licencia_conducir'] ?? null;
+                $arma = $docsMap[$eid]['portacion_arma']  ?? null;
+                $dp   = $dpMap->get($eid);
+                $cert = $certMap->get($eid);
+                $cel  = $celularMap[$eid] ?? null;
+                $emrg = $emergMap[$eid]   ?? null;
+                $sp   = $contratosSP->get($eid);
                 $indef = $contratosIndef->get($eid);
 
                 return [
-                    'codigo'               => $emp->codigo,
-                    'nombres'              => $emp->nombres,
-                    'apellidos'            => $emp->apellidos,
-                    'nombre_completo'      => $emp->nombre_completo,
-                    'email'                => $emp->email,
-                    'cargo'                => $emp->cargo,
-                    'sucursal'             => $emp->sucursal,
-                    'departamento'         => $emp->departamento,
-                    'dui'                  => $dui?->numero,
-                    'nit'                  => $nit?->numero,
-                    'isss'                 => $isss?->numero,
-                    'afp_entidad'          => $afp?->entidad_emisora,
-                    'afp_nup'              => $afp?->numero,
-                    'es_pensionado'        => (bool) $emp->es_pensionado,
-                    'fecha_ingreso'        => $emp->fecha_ingreso,
-                    'salario_base'         => $emp->salario_base !== null ? (float) $emp->salario_base : null,
-                    'activo'               => (bool) $emp->activo,
-                    'fecha_inicio_sp'      => $sp?->fecha_inicio,
-                    'fecha_fin_sp'         => $sp?->fecha_fin,
-                    // Si no tiene contrato indefinido digitalizado, fecha_ingreso es el inicio
-                    'fecha_contrato_indef' => $indef?->fecha_inicio ?? $emp->fecha_ingreso,
+                    // Identificación
+                    'codigo'                => $emp->codigo,
+                    'nombres'               => $emp->nombres,
+                    'apellidos'             => $emp->apellidos,
+                    'nombre_completo'       => $emp->nombre_completo,
+                    'email'                 => $emp->email,
+                    // Ubicación
+                    'cargo'                 => $emp->cargo,
+                    'sucursal'              => $emp->sucursal,
+                    'departamento'          => $emp->departamento,
+                    // Contrato / salario
+                    'fecha_ingreso'         => $emp->fecha_ingreso,
+                    'salario_base'          => $emp->salario_base !== null ? (float) $emp->salario_base : null,
+                    'activo'                => (bool) $emp->activo,
+                    'es_pensionado'         => (bool) $emp->es_pensionado,
+                    'fecha_inicio_sp'       => $sp?->fecha_inicio,
+                    'fecha_fin_sp'          => $sp?->fecha_fin,
+                    'fecha_contrato_indef'  => $indef?->fecha_inicio ?? $emp->fecha_ingreso,
+                    // Documentos base
+                    'dui'                   => $dui?->numero,
+                    'nit'                   => $nit?->numero,
+                    'isss'                  => $isss?->numero,
+                    'afp_entidad'           => $afp?->entidad_emisora,
+                    'afp_nup'               => $afp?->numero,
+                    // Documentos extendidos
+                    'lic_conducir'          => $lic?->numero,
+                    'lic_conducir_venc'     => $lic?->fecha_vencimiento,
+                    'lic_portacion_arma'    => $arma?->numero,
+                    'lic_portacion_arma_venc' => $arma?->fecha_vencimiento,
+                    // Datos personales
+                    'fecha_nacimiento'      => $dp?->fecha_nacimiento,
+                    'genero'                => $dp?->genero,
+                    'estado_civil'          => $dp?->estado_civil,
+                    'grupo_sanguineo'       => $dp?->grupo_sanguineo,
+                    'lugar_nacimiento'      => $dp?->lugar_nacimiento,
+                    'profesion'             => $dp?->profesion,
+                    'domicilio'             => $dp?->domicilio,
+                    'nacionalidad'          => $dp?->nacionalidad,
+                    'nombre_padre'          => $dp?->nombre_padre,
+                    'nombre_madre'          => $dp?->nombre_madre,
+                    'nombre_conyuge'        => $dp?->nombre_conyuge,
+                    'estatura_mts'          => $dp?->estatura_mts !== null ? (float) $dp->estatura_mts : null,
+                    'peso_lbs'              => $dp?->peso_lbs !== null ? (float) $dp->peso_lbs : null,
+                    'senales_especiales'    => $dp?->senales_especiales,
+                    'es_discapacitado'      => $dp?->es_discapacitado !== null ? (bool) $dp->es_discapacitado : null,
+                    'tipo_discapacidad'     => $dp?->tipo_discapacidad,
+                    'num_seguro_vida'       => $dp?->num_seguro_vida,
+                    'num_ansp'              => $dp?->num_ansp,
+                    'fecha_titulo_ansp'     => $dp?->fecha_titulo_ansp,
+                    'nivel_academico'       => $dp?->nivel_academico,
+                    // Contacto
+                    'celular'               => $cel?->valor,
+                    'contacto_emergencia'   => $emrg?->nombre_contacto,
+                    'tel_emergencia'        => $emrg?->valor,
+                    // Certificaciones
+                    'constancia_medica'             => $cert?->constancia_medica !== null ? (bool) $cert->constancia_medica : null,
+                    'fecha_constancia_medica'       => $cert?->fecha_constancia_medica,
+                    'constancia_psicologica'        => $cert?->constancia_psicologica !== null ? (bool) $cert->constancia_psicologica : null,
+                    'fecha_constancia_psicologica'  => $cert?->fecha_constancia_psicologica,
+                    'prueba_poligrafo'              => $cert?->prueba_poligrafo !== null ? (bool) $cert->prueba_poligrafo : null,
+                    'prueba_alcohol'                => $cert?->prueba_alcohol !== null ? (bool) $cert->prueba_alcohol : null,
+                    'capacitado_seg'                => $cert?->capacitado_seg !== null ? (bool) $cert->capacitado_seg : null,
+                    'fue_policia'                   => $cert?->fue_policia !== null ? (bool) $cert->fue_policia : null,
+                    'num_en_inst_policial'          => $cert?->num_en_inst_policial,
+                    'solvencia_policial'            => $cert?->solvencia_policial !== null ? (bool) $cert->solvencia_policial : null,
+                    'fecha_solvencia_policial'      => $cert?->fecha_solvencia_policial,
+                    'antecedentes_penales'          => $cert?->antecedentes_penales !== null ? (bool) $cert->antecedentes_penales : null,
+                    'fecha_antecedentes_penales'    => $cert?->fecha_antecedentes_penales,
+                    'certificado_estudio_original'  => $cert?->certificado_estudio_original !== null ? (bool) $cert->certificado_estudio_original : null,
                 ];
             })->values();
 
