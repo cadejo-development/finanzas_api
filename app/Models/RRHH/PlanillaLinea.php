@@ -21,6 +21,7 @@ class PlanillaLinea extends Model
         'horas_extras', 'horas_extras_override', 'monto_horas_extras',
         'horas_nocturnas', 'horas_nocturnas_override', 'monto_nocturnidades',
         'vacaciones',
+        'comisiones',
     ];
 
     protected $casts = [
@@ -49,6 +50,7 @@ class PlanillaLinea extends Model
         'horas_nocturnas_override'  => 'decimal:2',
         'monto_nocturnidades'       => 'decimal:2',
         'vacaciones'                => 'decimal:2',
+        'comisiones'                => 'decimal:2',
     ];
 
     public function planilla()
