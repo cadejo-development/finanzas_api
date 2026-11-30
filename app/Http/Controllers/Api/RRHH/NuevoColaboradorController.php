@@ -22,12 +22,39 @@ class NuevoColaboradorController extends RRHHBaseController
     {
         $rows = DB::connection('pgsql')
             ->table('sucursales')
-            ->where('activo', true)
+            ->where(fn ($q) => $q->where('activa', true)->orWhereNull('activa'))
             ->orderBy('nombre')
             ->select('id', 'nombre', 'codigo')
             ->get();
 
         return response()->json(['success' => true, 'data' => $rows]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // GET /api/rrhh/admin/cargos
+    // ─────────────────────────────────────────────────────────────────────────
+    public function cargos(Request $request): JsonResponse
+    {
+        $q = DB::connection('pgsql')->table('cargos')->orderBy('nombre')->select('id', 'nombre', 'codigo');
+        if ($request->filled('departamento_id')) {
+            $q->whereIn('id', fn ($s) =>
+                $s->select('cargo_id')->from('plazas')
+                  ->where('departamento_id', (int) $request->departamento_id)
+                  ->where('activo', true)
+            );
+        }
+        return response()->json(['success' => true, 'data' => $q->get()]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // GET /api/rrhh/admin/check-codigo?codigo=xxx
+    // ─────────────────────────────────────────────────────────────────────────
+    public function checkCodigo(Request $request): JsonResponse
+    {
+        $codigo  = trim($request->query('codigo', ''));
+        $exists  = $codigo !== '' && DB::connection('pgsql')
+            ->table('empleados')->where('codigo', $codigo)->exists();
+        return response()->json(['exists' => $exists]);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
