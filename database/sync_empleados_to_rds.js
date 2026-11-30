@@ -850,6 +850,65 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
     }
   }
 
+  // ── Experiencia laboral Cadejo ──────────────────────────────────────────────
+  // Garantizar que todos los empleados activos tengan su registro Cadejo en rrhh_db.
+  log('\nSincronizando experiencia laboral Cadejo...');
+  const { rows: coreEmpsExp } = await pg.query(`
+    SELECT e.id, e.fecha_ingreso, c.nombre AS cargo
+    FROM empleados e
+    LEFT JOIN cargos c ON c.id = e.cargo_id
+    WHERE e.activo = true AND e.fecha_ingreso IS NOT NULL
+  `);
+  let existCadejo = [];
+  try {
+    const { rows } = await pgRrhh.query(`
+      SELECT id, empleado_id, cargo, fecha_inicio, es_cadejo
+      FROM expediente_experiencia_laboral
+      WHERE es_cadejo = true OR empresa ILIKE '%cadejo brewing%'
+    `);
+    existCadejo = rows;
+  } catch {
+    const { rows } = await pgRrhh.query(`
+      SELECT id, empleado_id, cargo, fecha_inicio
+      FROM expediente_experiencia_laboral
+      WHERE empresa ILIKE '%cadejo brewing%'
+    `);
+    existCadejo = rows.map(r => ({ ...r, es_cadejo: true }));
+  }
+  const cadjoPorEmpId = Object.fromEntries(existCadejo.map(r => [r.empleado_id, r]));
+  let expIns = 0, expUpd = 0;
+  if (!DRY_RUN) {
+    await pgRrhh.query(`
+      ALTER TABLE expediente_experiencia_laboral
+        ADD COLUMN IF NOT EXISTS es_cadejo BOOLEAN NOT NULL DEFAULT false
+    `);
+  }
+  for (const emp of coreEmpsExp) {
+    const cargo    = (emp.cargo || 'Colaborador').substring(0, 150);
+    const fechaIng = emp.fecha_ingreso ? new Date(emp.fecha_ingreso).toISOString().slice(0,10) : null;
+    const existing = cadjoPorEmpId[emp.id];
+    if (!existing) {
+      if (!DRY_RUN) await pgRrhh.query(
+        `INSERT INTO expediente_experiencia_laboral
+           (empleado_id, empresa, cargo, fecha_inicio, es_actual, pais, es_cadejo, created_at, updated_at)
+         VALUES ($1, 'Cadejo Brewing Company', $2, $3, true, 'El Salvador', true, $4, $4)
+         ON CONFLICT DO NOTHING`,
+        [emp.id, cargo, fechaIng, NOW]
+      );
+      expIns++;
+    } else if (!existing.es_cadejo || existing.cargo !== cargo) {
+      if (!DRY_RUN) await pgRrhh.query(
+        `UPDATE expediente_experiencia_laboral
+            SET cargo = $1, es_cadejo = true, updated_at = $2
+          WHERE id = $3`,
+        [cargo, NOW, existing.id]
+      );
+      expUpd++;
+    }
+  }
+  log(`Experiencia Cadejo insertadas   : ${expIns}`);
+  log(`Experiencia Cadejo actualizadas : ${expUpd}`);
+
   log(`Datos personales actualizados   : ${dpActualiz}`);
   log(`Certificaciones insertadas      : ${certIns}`);
   log(`Documentos insertados           : ${docsIns}`);

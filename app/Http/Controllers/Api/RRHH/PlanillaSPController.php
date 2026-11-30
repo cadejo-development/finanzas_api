@@ -515,10 +515,11 @@ class PlanillaSPController extends RRHHBaseController
 
                 $empleadosHon = DB::connection('pgsql')
                     ->table('empleados as e')
+                    ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
                     ->whereIn('e.id', $honorariosIds)
                     ->where('e.activo', true)
                     ->when($planilla->sucursal_id, fn($q) => $q->where('e.sucursal_id', $planilla->sucursal_id))
-                    ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base')
+                    ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'c.nombre as cargo_nombre')
                     ->get();
 
                 foreach ($empleadosHon as $emp) {
@@ -526,12 +527,13 @@ class PlanillaSPController extends RRHHBaseController
                     $monto     = round((float) $emp->salario_base, 2);
                     $retencion = round($monto * self::RETENCION_ISR_PCT, 2);
                     $liquido   = round($monto - $retencion, 2);
+                    $descServ  = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
 
                     PlanillaSPLinea::create([
                         'planilla_sp_id'       => $id,
                         'empleado_id'          => $emp->id,
                         'nombre'               => $nombre,
-                        'descripcion_servicio' => 'Honorarios — tipo planilla asignado',
+                        'descripcion_servicio' => $descServ,
                         'monto_honorario'      => $monto,
                         'retencion_isr'        => $retencion,
                         'liquido'              => $liquido,
@@ -735,10 +737,11 @@ class PlanillaSPController extends RRHHBaseController
             $empleados = DB::connection('pgsql')
                 ->table('empleados as e')
                 ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
+                ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
                 ->whereIn('e.id', $honorariosIds)
                 ->where('e.activo', true)
                 ->whereNotIn('e.id', $yaPresentes)
-                ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base')
+                ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'c.nombre as cargo_nombre')
                 ->get();
 
             if ($planilla->sucursal_id) {
@@ -767,12 +770,13 @@ class PlanillaSPController extends RRHHBaseController
                     $monto     = round((float) $emp->salario_base, 2);
                     $retencion = round($monto * self::RETENCION_ISR_PCT, 2);
                     $liquido   = round($monto - $retencion, 2);
+                    $descServ  = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
 
                     PlanillaSPLinea::create([
                         'planilla_sp_id'       => $id,
                         'empleado_id'          => $emp->id,
                         'nombre'               => $nombre,
-                        'descripcion_servicio' => 'Honorarios — tipo planilla asignado',
+                        'descripcion_servicio' => $descServ,
                         'monto_honorario'      => $monto,
                         'retencion_isr'        => $retencion,
                         'liquido'              => $liquido,

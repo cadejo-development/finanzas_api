@@ -347,6 +347,11 @@ class PlanillasController extends RRHHBaseController
             $afpConfia  = str_contains($afpEntidad, 'CONFIA') || str_contains($afpEntidad, 'CONFÍA') ? $afpTotal : 0.0;
             $afpIpsfa   = str_contains($afpEntidad, 'IPSFA') ? $afpTotal : 0.0;
 
+            // Si no se identificó AFP/IPSFA → cae en Confía por defecto
+            if ($afpCrecer === 0.0 && $afpConfia === 0.0 && $afpIpsfa === 0.0 && $afpTotal > 0.0) {
+                $afpConfia = $afpTotal;
+            }
+
             // Observaciones — alertas de datos faltantes o inconsistencias
             $obs = [];
             if (!$cuenta) {
