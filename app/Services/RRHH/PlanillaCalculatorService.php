@@ -142,6 +142,24 @@ class PlanillaCalculatorService
     }
 
     /**
+     * IPSFA descuento empleado (sin tope, aplica al salario completo).
+     */
+    public function calcularIPSFAEmpleado(float $salario): float
+    {
+        $pct = ($this->getConfig()['ipsfa_empleado_porcentaje'] ?? 6.0) / 100;
+        return round($salario * $pct, 2);
+    }
+
+    /**
+     * IPSFA aporte patronal (sin tope, aplica al salario completo).
+     */
+    public function calcularIPSFAPatronal(float $salario): float
+    {
+        $pct = ($this->getConfig()['ipsfa_patronal_porcentaje'] ?? 6.0) / 100;
+        return round($salario * $pct, 2);
+    }
+
+    /**
      * ISSS descuento empleado (máx $15 por quincena).
      */
     public function calcularISSSEmpleado(float $salario): float
