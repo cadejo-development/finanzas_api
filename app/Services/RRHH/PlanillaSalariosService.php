@@ -129,11 +129,12 @@ class PlanillaSalariosService
             return $aniversario;
         }
 
-        // Caso 2 — diferido: aniversario en quincena pasada reciente sin pago
-        // Ventana de 90 días (≈3 quincenas) para cubrir licencias prolongadas.
+        // Caso 2 — diferido: aniversario en quincena pasada sin pago
+        // Aplica si el empleado trabaja días esta quincena y el aniversario es anterior.
+        // Límite de 365 días para no rescatar aniversarios de años muy anteriores.
         if ($diasLab > 0 && $eid > 0 && $aniversario->lt($fechaInicio)) {
-            if ((int) $aniversario->diffInDays($fechaInicio) <= 90) {
-                // ¿Ya se realizó el pago de prima este año?
+            if ((int) $aniversario->diffInDays($fechaInicio) <= 365) {
+                // ¿Ya se realizó el pago de prima este año de aniversario?
                 $yaPagado = DB::connection('rrhh')
                     ->table('planilla_movimientos')
                     ->where('empleado_id', $eid)
@@ -155,8 +156,8 @@ class PlanillaSalariosService
                         ->where('p.fecha_fin', '>=', $aniversario->toDateString())
                         ->exists();
 
-                    // Criterio B: incapacidad registrada que cubra el aniversario
-                    // (aplica cuando el empleado fue excluido de planillas durante la licencia)
+                    // Criterio B: incapacidad que cubre el aniversario exactamente
+                    // (el empleado estaba de licencia el día de su aniversario)
                     $enLicencia = !$enQuincenaSinDias && DB::connection('rrhh')
                         ->table('incapacidades')
                         ->where('empleado_id', $eid)
@@ -164,7 +165,20 @@ class PlanillaSalariosService
                         ->where('fecha_fin', '>=', $aniversario->toDateString())
                         ->exists();
 
-                    if ($enQuincenaSinDias || $enLicencia) {
+                    // Criterio C: incapacidad que empezó dentro de los 45 días
+                    // POST-aniversario y aún es reciente (terminó después del inicio
+                    // de esta quincena menos 30 días). Cubre casos como maternidad que
+                    // inicia poco después del aniversario y dura varios meses.
+                    $enLicenciaPostAniversario = !$enQuincenaSinDias && !$enLicencia
+                        && DB::connection('rrhh')
+                            ->table('incapacidades')
+                            ->where('empleado_id', $eid)
+                            ->where('fecha_inicio', '>', $aniversario->toDateString())
+                            ->where('fecha_inicio', '<=', $aniversario->copy()->addDays(45)->toDateString())
+                            ->where('fecha_fin', '>=', $fechaInicio->copy()->subDays(30)->toDateString())
+                            ->exists();
+
+                    if ($enQuincenaSinDias || $enLicencia || $enLicenciaPostAniversario) {
                         return $aniversario;
                     }
                 }
