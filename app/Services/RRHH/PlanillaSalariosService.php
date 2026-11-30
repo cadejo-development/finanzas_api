@@ -149,7 +149,7 @@ class PlanillaSalariosService
                         ->where('pl.empleado_id', $eid)
                         ->where('pl.dias_laborados', 0)
                         ->where('pl.estado', 'activo')
-                        ->where('p.tipo', 'salarios')
+                        ->where('p.tipo_planilla', 'salarios')
                         ->where('p.fecha_inicio', '<=', $aniversario->toDateString())
                         ->where('p.fecha_fin', '>=', $aniversario->toDateString())
                         ->exists();
@@ -218,51 +218,48 @@ class PlanillaSalariosService
             : min($diasQuincena, max(0, $diasEfectivos - $diasNoTrab));
 
         $esPensionado = (bool) ($emp['es_pensionado'] ?? false);
+
+        // ── Pre-calcular todos los extras gravados ANTES de AFP/ISSS/Renta ─────
+        // Asuetos: empleados con horario 'normal' ese día cobran 100% extra
+        $geoDptoEmp    = $emp['geo_departamento_id'] ?? null;
+        $diasAsueto    = $this->contarAsuetosEmpleado($eid, $geoDptoEmp, $ctx['asuetos'], $ctx['horariosAsueto']);
+        $salarioAsueto = $this->montoAsueto($salBase, $diasAsueto);
+
+        // Horas extras (override manual tiene prioridad sobre control de horarios)
+        $horasExt = $extOverride !== null ? $extOverride : (float) ($ctx['horasExtrasMap'][$eid] ?? 0);
+        $montoExt = $this->montoHorasExtras($salBase, $horasExt);
+
+        // Nocturnidades (Art. 161 CT-SV)
+        $horasNoct = $noctOverride !== null ? $noctOverride : (float) ($ctx['nocturnidadesMap'][$eid] ?? 0);
+        $montoNoct = $this->montoNocturnidades($salBase, $horasNoct);
+
+        // Prima de vacaciones (Art. 177 CT-SV)
+        $montoVacaciones = $this->calcularMontoVacaciones($emp, $fechaInicio, $fechaFin, (float) $diasLab);
+
+        // Total extras gravados: base para AFP, ISSS y Renta junto con salario proporcional
+        $extrasGravados = round($salarioAsueto + $montoExt + $montoNoct + $montoVacaciones, 2);
+
         // Si no devengó salario: no aplicar órdenes de descuento ese período
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
         $resultado = $this->calc->calcularPlanillaEmpleado(
             $salBase, (float) $diasLab, $diasQuincena,
             $ordenesEmp,
             $ctx['bonificacionesMap'][$eid] ?? [],
-            $esPensionado
+            $esPensionado,
+            $extrasGravados
         );
 
-        // Asuetos: empleados con horario 'normal' ese día cobran 100% extra
-        $geoDptoEmp   = $emp['geo_departamento_id'] ?? null;
-        $diasAsueto   = $this->contarAsuetosEmpleado($eid, $geoDptoEmp, $ctx['asuetos'], $ctx['horariosAsueto']);
-        $salarioAsueto = $this->montoAsueto($salBase, $diasAsueto);
-        $resultado['dias_asueto']    = $diasAsueto;
-        $resultado['salario_asueto'] = $salarioAsueto;
-        if ($salarioAsueto > 0) {
-            $resultado['salario_neto'] = round($resultado['salario_neto'] + $salarioAsueto, 2);
-        }
-
-        // Horas extras (override manual tiene prioridad sobre control de horarios)
-        $horasExt = $extOverride !== null ? $extOverride : (float) ($ctx['horasExtrasMap'][$eid] ?? 0);
-        $montoExt = $this->montoHorasExtras($salBase, $horasExt);
-        $resultado['horas_extras']          = round($horasExt, 2);
-        $resultado['horas_extras_override'] = $extOverride;
-        $resultado['monto_horas_extras']    = $montoExt;
-        if ($montoExt > 0) {
-            $resultado['salario_neto'] = round($resultado['salario_neto'] + $montoExt, 2);
-        }
-
-        // Nocturnidades (Art. 161 CT-SV)
-        $horasNoct = $noctOverride !== null ? $noctOverride : (float) ($ctx['nocturnidadesMap'][$eid] ?? 0);
-        $montoNoct = $this->montoNocturnidades($salBase, $horasNoct);
+        // Poblar campos de extras para display/auditoría
+        // El salario_neto ya los incluye desde calcularPlanillaEmpleado — NO agregar de nuevo
+        $resultado['dias_asueto']              = $diasAsueto;
+        $resultado['salario_asueto']           = $salarioAsueto;
+        $resultado['horas_extras']             = round($horasExt, 2);
+        $resultado['horas_extras_override']    = $extOverride;
+        $resultado['monto_horas_extras']       = $montoExt;
         $resultado['horas_nocturnas']          = round($horasNoct, 2);
         $resultado['horas_nocturnas_override'] = $noctOverride;
         $resultado['monto_nocturnidades']      = $montoNoct;
-        if ($montoNoct > 0) {
-            $resultado['salario_neto'] = round($resultado['salario_neto'] + $montoNoct, 2);
-        }
-
-        // Prima de vacaciones (Art. 177 CT-SV)
-        $montoVacaciones = $this->calcularMontoVacaciones($emp, $fechaInicio, $fechaFin, (float) $diasLab);
-        $resultado['vacaciones'] = $montoVacaciones;
-        if ($montoVacaciones > 0) {
-            $resultado['salario_neto'] = round($resultado['salario_neto'] + $montoVacaciones, 2);
-        }
+        $resultado['vacaciones']               = $montoVacaciones;
 
         // Días de suspensión disciplinaria — se anotan en detalle para trazabilidad
         $diasSusp = $ctx['suspensiones']
@@ -503,7 +500,7 @@ class PlanillaSalariosService
     ): void {
         // Tipos creados manualmente que NO se auto-generan desde control de horarios:
         // se preservan para que sobrevivan al recalcular.
-        $tiposManuales = ['ajuste_dias', 'bonificacion_manual', 'comision'];
+        $tiposManuales = ['ajuste_dias', 'bonificacion_manual', 'comision', 'asueto_manual', 'otro_ingreso'];
 
         DB::connection('rrhh')
             ->table('planilla_movimientos')
@@ -549,7 +546,7 @@ class PlanillaSalariosService
             ->mapWithKeys(fn($r) => [$r->tipo . '|' . ($r->referencia_id ?? $r->concepto) => true])
             ->all();
 
-        $tiposManuales = ['ajuste_dias', 'bonificacion_manual', 'comision'];
+        $tiposManuales = ['ajuste_dias', 'bonificacion_manual', 'comision', 'asueto_manual', 'otro_ingreso'];
 
         DB::connection('rrhh')
             ->table('planilla_movimientos')

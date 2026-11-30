@@ -1306,6 +1306,7 @@ class PlanillasController extends RRHHBaseController
         $montoVacac         = 0.0;
         $bonificacionManual = 0.0;
         $comisiones         = 0.0;
+        $otrosIngresos      = 0.0;
 
         foreach ($movs as $m) {
             switch ($m->tipo) {
@@ -1324,6 +1325,10 @@ class PlanillasController extends RRHHBaseController
                     if ((float) $m->dias > 0)  $diasAsueto += (float) $m->dias;
                     if ((float) $m->monto > 0) $salAsueto  += (float) $m->monto;
                     break;
+                case 'asueto_manual':
+                    if ((float) $m->dias > 0)  $diasAsueto += (float) $m->dias;
+                    if ((float) $m->monto > 0) $salAsueto  += (float) $m->monto;
+                    break;
                 case 'pago_vacaciones':
                     $montoVacac += (float) $m->monto;
                     break;
@@ -1332,6 +1337,9 @@ class PlanillasController extends RRHHBaseController
                     break;
                 case 'comision':
                     $comisiones += (float) $m->monto;
+                    break;
+                case 'otro_ingreso':
+                    $otrosIngresos += (float) $m->monto;
                     break;
             }
         }
@@ -1350,7 +1358,7 @@ class PlanillasController extends RRHHBaseController
         );
         $salNeto = round(
             (float) $linea->salario_proporcional + $salAsueto + $montoExtras +
-            $montoNoct + $totalBonif + $comisiones + $montoVacac - $totalDesc, 2
+            $montoNoct + $totalBonif + $comisiones + $montoVacac + $otrosIngresos - $totalDesc, 2
         );
 
         $update = [
@@ -1365,6 +1373,7 @@ class PlanillasController extends RRHHBaseController
             'vacaciones'                => round($montoVacac,         2),
             'comisiones'                => round($comisiones,         2),
             'bonificaciones'            => $totalBonif,
+            'otros_ingresos'            => round($otrosIngresos,      2),
         ];
 
         if ($diasOverride !== null) {
@@ -1869,7 +1878,7 @@ class PlanillasController extends RRHHBaseController
                     ->table('planilla_movimientos')
                     ->where('planilla_id', $id)
                     ->where('estado', 'activo')
-                    ->whereIn('tipo', ['ajuste_dias', 'bonificacion_manual', 'comision'])
+                    ->whereIn('tipo', ['ajuste_dias', 'bonificacion_manual', 'comision', 'asueto_manual', 'otro_ingreso'])
                     ->pluck('empleado_id')
                     ->unique()
                     ->all();

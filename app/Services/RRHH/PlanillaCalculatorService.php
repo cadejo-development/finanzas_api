@@ -212,6 +212,9 @@ class PlanillaCalculatorService
      * @param array $ordenes           Órdenes de descuento activas [{concepto, monto_quincenal, acreedor_nombre}]
      * @param array $bonificaciones    Bonificaciones aprobadas [{id, concepto, monto}]
      * @param bool  $esPensionado      Pensionados no pagan ISSS (empleado ni patronal), sí AFP
+     * @param float $extrasGravados    Suma de ingresos gravados adicionales al salario proporcional
+     *                                 (asueto + horas extras + nocturnidades + prima vacaciones + otros).
+     *                                 AFP, ISSS y Renta se calculan sobre (salarioProp + bonif + extrasGravados).
      * @return array
      */
     public function calcularPlanillaEmpleado(
@@ -220,7 +223,8 @@ class PlanillaCalculatorService
         int   $diasQuincena,
         array $ordenes = [],
         array $bonificaciones = [],
-        bool  $esPensionado = false
+        bool  $esPensionado = false,
+        float $extrasGravados = 0.0
     ): array {
         // Quincenal = mensual / 2 (estándar 30 días/mes)
         $salarioBase = round($salarioMensual / 2, 2);
@@ -228,12 +232,32 @@ class PlanillaCalculatorService
         // Proporcional
         $salarioProp = $this->calcularSalarioProporcional($salarioBase, $diasLaborados, $diasQuincena);
 
-        // Deducciones empleado — pensionados exentos de ISSS (Art. 7 Ley ISSS)
-        $afpEmp  = $this->calcularAFPEmpleado($salarioProp);
-        $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($salarioProp);
+        // Bonificaciones — se computan primero para incluirlas en la base gravable
+        $totalBonif   = 0.0;
+        $detalleBonif = [];
+        foreach ($bonificaciones as $bonif) {
+            $monto = round((float) ($bonif['monto'] ?? 0), 2);
+            if ($monto > 0) {
+                $totalBonif   += $monto;
+                $detalleBonif[] = [
+                    'tipo'     => 'bonificacion',
+                    'id'       => $bonif['id'] ?? null,
+                    'concepto' => $bonif['concepto'] ?? 'Bonificación',
+                    'monto'    => $monto,
+                ];
+            }
+        }
+        $totalBonif = round($totalBonif, 2);
 
-        // Base para renta = salario prop - AFP - ISSS (Art. 29 Ley ISR El Salvador)
-        $baseRenta = round($salarioProp - $afpEmp - $isssEmp, 2);
+        // Base gravable total = salario proporcional + bonificaciones + extras (HE, noct, asueto, vac…)
+        $totalGravado = round($salarioProp + $totalBonif + $extrasGravados, 2);
+
+        // Deducciones empleado sobre base gravable total — pensionados exentos de ISSS (Art. 7 Ley ISSS)
+        $afpEmp  = $this->calcularAFPEmpleado($totalGravado);
+        $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado);
+
+        // Renta = sobre (total gravado − AFP − ISSS) — Art. 29 Ley ISR El Salvador
+        $baseRenta = round($totalGravado - $afpEmp - $isssEmp, 2);
         $renta     = $this->calcularRenta($baseRenta);
 
         // Órdenes de descuento
@@ -254,33 +278,18 @@ class PlanillaCalculatorService
 
         $totalDescEmp = round($afpEmp + $isssEmp + $renta + $otrosDesc, 2);
 
-        // Bonificaciones (adición al neto — no afectan AFP/ISSS/Renta)
-        $totalBonif     = 0.0;
-        $detalleBonif   = [];
-        foreach ($bonificaciones as $bonif) {
-            $monto = round((float) ($bonif['monto'] ?? 0), 2);
-            if ($monto > 0) {
-                $totalBonif   += $monto;
-                $detalleBonif[] = [
-                    'tipo'     => 'bonificacion',
-                    'id'       => $bonif['id'] ?? null,
-                    'concepto' => $bonif['concepto'] ?? 'Bonificación',
-                    'monto'    => $monto,
-                ];
-            }
-        }
-        $totalBonif  = round($totalBonif, 2);
-        $salarioNeto = round($salarioProp - $totalDescEmp + $totalBonif, 2);
+        // Neto = total gravado − total descuentos
+        $salarioNeto = round($totalGravado - $totalDescEmp, 2);
 
-        // Cargas patronales — pensionados exentos de ISSS patronal también
-        $afpPat      = $this->calcularAFPPatronal($salarioProp);
-        $isssPat     = $esPensionado ? 0.0 : $this->calcularISSSPatronal($salarioProp);
-        $insaforpPat = $this->calcularINCAF($salarioProp);
+        // Cargas patronales sobre la misma base gravable — pensionados exentos de ISSS patronal
+        $afpPat      = $this->calcularAFPPatronal($totalGravado);
+        $isssPat     = $esPensionado ? 0.0 : $this->calcularISSSPatronal($totalGravado);
+        $insaforpPat = $this->calcularINCAF($totalGravado);
         $totalPat    = round($afpPat + $isssPat + $insaforpPat, 2);
-        $costoTotal  = round($salarioProp + $totalPat, 2);
+        $costoTotal  = round($totalGravado + $totalPat, 2);
 
         return [
-            'salario_base'             => round($salarioMensual, 2),  // Mensual (referencia)
+            'salario_base'             => round($salarioMensual, 2),
             'dias_quincena'            => $diasQuincena,
             'dias_laborados'           => round($diasLaborados, 2),
             'salario_proporcional'     => $salarioProp,

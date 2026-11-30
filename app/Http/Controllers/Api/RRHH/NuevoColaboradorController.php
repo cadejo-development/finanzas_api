@@ -53,14 +53,26 @@ class NuevoColaboradorController extends RRHHBaseController
     // ─────────────────────────────────────────────────────────────────────────
     public function cargos(Request $request): JsonResponse
     {
-        $q = DB::connection('pgsql')->table('cargos')->orderBy('nombre')->select('id', 'nombre', 'codigo');
+        $q = DB::connection('pgsql')->table('cargos')
+            ->where('activo', true)
+            ->orderBy('nombre')
+            ->select('id', 'nombre', 'codigo');
+
+        // Filtrar por departamento cuando hay plazas configuradas; si no hay plazas
+        // para ese departamento devolvemos todos los cargos activos para que el
+        // usuario siempre tenga opciones disponibles.
         if ($request->filled('departamento_id')) {
-            $q->whereIn('id', fn ($s) =>
-                $s->select('cargo_id')->from('plazas')
-                  ->where('departamento_id', (int) $request->departamento_id)
-                  ->where('activo', true)
-            );
+            $deptId = (int) $request->departamento_id;
+            $hayPlazas = DB::connection('pgsql')->table('plazas')
+                ->where('departamento_id', $deptId)->where('activo', true)->exists();
+            if ($hayPlazas) {
+                $q->whereIn('id', fn ($s) =>
+                    $s->select('cargo_id')->from('plazas')
+                      ->where('departamento_id', $deptId)->where('activo', true)
+                );
+            }
         }
+
         return response()->json(['success' => true, 'data' => $q->get()]);
     }
 
