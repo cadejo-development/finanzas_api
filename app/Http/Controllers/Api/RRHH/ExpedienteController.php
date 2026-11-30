@@ -8,6 +8,7 @@ use App\Models\RRHH\CambioSalarial;
 use App\Models\RRHH\Desvinculacion;
 use App\Models\RRHH\ContratoEmpleado;
 use App\Models\RRHH\ExpedienteArchivo;
+use App\Models\RRHH\ExpedienteCertificaciones;
 use App\Models\RRHH\ExpedienteContacto;
 use App\Models\RRHH\TipoContrato;
 use App\Models\RRHH\ExpedienteCuentaBanco;
@@ -168,9 +169,10 @@ class ExpedienteController extends RRHHBaseController
     {
         $this->autorizarAcceso($empleadoId);
 
-        $cabecera        = $this->buildCabecera($empleadoId);
-        $datosPersonales = ExpedienteDatosPersonales::where('empleado_id', $empleadoId)->first();
-        $contactos       = ExpedienteContacto::where('empleado_id', $empleadoId)->orderBy('orden')->orderBy('id')->get();
+        $cabecera         = $this->buildCabecera($empleadoId);
+        $datosPersonales  = ExpedienteDatosPersonales::where('empleado_id', $empleadoId)->first();
+        $certificaciones  = ExpedienteCertificaciones::where('empleado_id', $empleadoId)->first();
+        $contactos        = ExpedienteContacto::where('empleado_id', $empleadoId)->orderBy('orden')->orderBy('id')->get();
         $direcciones     = ExpedienteDireccion::where('empleado_id', $empleadoId)->get();
         $documentos      = ExpedienteDocumento::where('empleado_id', $empleadoId)->get();
         $estudios       = ExpedienteEstudio::where('empleado_id', $empleadoId)->orderByDesc('anio_graduacion')->get()
@@ -204,6 +206,7 @@ class ExpedienteController extends RRHHBaseController
             'data'    => [
                 'cabecera'         => $cabecera,
                 'datos_personales' => $datosPersonales,
+                'certificaciones'  => $certificaciones,
                 'contactos'        => $contactos,
                 'direcciones'      => $direcciones,
                 'documentos'       => $documentos,
