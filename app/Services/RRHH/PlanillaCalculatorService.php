@@ -107,6 +107,12 @@ class PlanillaCalculatorService
 
     // ─── Cálculos por empleado ───────────────────────────────────────────────
 
+    /** Redondeo hacia arriba al centavo (ceil en 2 decimales). */
+    private function cc(float $value): float
+    {
+        return ceil($value * 100) / 100;
+    }
+
     /**
      * Salario proporcional según días laborados.
      */
@@ -116,7 +122,7 @@ class PlanillaCalculatorService
         int   $diasQuincena
     ): float {
         if ($diasQuincena <= 0) return 0.0;
-        return round($salario * ($diasLaborados / $diasQuincena), 2);
+        return $this->cc($salario * ($diasLaborados / $diasQuincena));
     }
 
     /**
@@ -127,7 +133,7 @@ class PlanillaCalculatorService
         $cfg  = $this->getConfig();
         $tope = $cfg['afp_tope_quincenal'] ?? 3814.59;
         $pct  = ($cfg['afp_empleado_porcentaje'] ?? 7.25) / 100;
-        return round(min($salario, $tope) * $pct, 2);
+        return $this->cc(min($salario, $tope) * $pct);
     }
 
     /**
@@ -138,7 +144,7 @@ class PlanillaCalculatorService
         $cfg  = $this->getConfig();
         $tope = $cfg['afp_tope_quincenal'] ?? 3814.59;
         $pct  = ($cfg['afp_patronal_porcentaje'] ?? 8.75) / 100;
-        return round(min($salario, $tope) * $pct, 2);
+        return $this->cc(min($salario, $tope) * $pct);
     }
 
     /**
@@ -147,7 +153,7 @@ class PlanillaCalculatorService
     public function calcularIPSFAEmpleado(float $salario): float
     {
         $pct = ($this->getConfig()['ipsfa_empleado_porcentaje'] ?? 6.0) / 100;
-        return round($salario * $pct, 2);
+        return $this->cc($salario * $pct);
     }
 
     /**
@@ -156,7 +162,7 @@ class PlanillaCalculatorService
     public function calcularIPSFAPatronal(float $salario): float
     {
         $pct = ($this->getConfig()['ipsfa_patronal_porcentaje'] ?? 6.0) / 100;
-        return round($salario * $pct, 2);
+        return $this->cc($salario * $pct);
     }
 
     /**
@@ -167,8 +173,8 @@ class PlanillaCalculatorService
         $cfg  = $this->getConfig();
         $tope = $cfg['isss_tope_quincenal'] ?? 500.00;
         $pct  = ($cfg['isss_empleado_porcentaje'] ?? 3.00) / 100;
-        $calc = round(min($salario, $tope) * $pct, 2);
-        return round(min($calc, self::ISSS_MAX_EMP), 2);
+        $calc = $this->cc(min($salario, $tope) * $pct);
+        return $this->cc(min($calc, self::ISSS_MAX_EMP));
     }
 
     /**
@@ -179,7 +185,7 @@ class PlanillaCalculatorService
         $cfg  = $this->getConfig();
         $tope = $cfg['isss_tope_quincenal'] ?? 500.00;
         $pct  = ($cfg['isss_patronal_porcentaje'] ?? 7.50) / 100;
-        return round(min($salario, $tope) * $pct, 2);
+        return $this->cc(min($salario, $tope) * $pct);
     }
 
     /**
@@ -189,7 +195,7 @@ class PlanillaCalculatorService
     {
         $cfg = $this->getConfig();
         $pct = ($cfg['insaforp_patronal_porcentaje'] ?? 1.00) / 100;
-        return round($salario * $pct, 2);
+        return $this->cc($salario * $pct);
     }
 
     /**
@@ -214,7 +220,7 @@ class PlanillaCalculatorService
                 $sobreExceso  = (float) $tramo['sobre_exceso_de'];
 
                 $renta = $cuotaFija + ($baseGravable - $sobreExceso) * $porcentaje;
-                return round(max(0, $renta), 2);
+                return $this->cc(max(0, $renta));
             }
         }
 
@@ -245,7 +251,7 @@ class PlanillaCalculatorService
         float $extrasGravados = 0.0
     ): array {
         // Quincenal = mensual / 2 (estándar 30 días/mes)
-        $salarioBase = round($salarioMensual / 2, 2);
+        $salarioBase = $this->cc($salarioMensual / 2);
 
         // Proporcional
         $salarioProp = $this->calcularSalarioProporcional($salarioBase, $diasLaborados, $diasQuincena);
@@ -254,7 +260,7 @@ class PlanillaCalculatorService
         $totalBonif   = 0.0;
         $detalleBonif = [];
         foreach ($bonificaciones as $bonif) {
-            $monto = round((float) ($bonif['monto'] ?? 0), 2);
+            $monto = $this->cc((float) ($bonif['monto'] ?? 0));
             if ($monto > 0) {
                 $totalBonif   += $monto;
                 $detalleBonif[] = [
@@ -265,24 +271,24 @@ class PlanillaCalculatorService
                 ];
             }
         }
-        $totalBonif = round($totalBonif, 2);
+        $totalBonif = $this->cc($totalBonif);
 
         // Base gravable total = salario proporcional + bonificaciones + extras (HE, noct, asueto, vac…)
-        $totalGravado = round($salarioProp + $totalBonif + $extrasGravados, 2);
+        $totalGravado = $this->cc($salarioProp + $totalBonif + $extrasGravados);
 
         // Deducciones empleado sobre base gravable total — pensionados exentos de ISSS (Art. 7 Ley ISSS)
         $afpEmp  = $this->calcularAFPEmpleado($totalGravado);
         $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado);
 
         // Renta = sobre (total gravado − AFP − ISSS) — Art. 29 Ley ISR El Salvador
-        $baseRenta = round($totalGravado - $afpEmp - $isssEmp, 2);
+        $baseRenta = $this->cc($totalGravado - $afpEmp - $isssEmp);
         $renta     = $this->calcularRenta($baseRenta);
 
         // Órdenes de descuento
         $otrosDesc    = 0.0;
         $detalleOrden = [];
         foreach ($ordenes as $orden) {
-            $monto = round((float) ($orden['monto_quincenal'] ?? 0), 2);
+            $monto = $this->cc((float) ($orden['monto_quincenal'] ?? 0));
             if ($monto > 0) {
                 $otrosDesc += $monto;
                 $detalleOrden[] = [
@@ -292,24 +298,24 @@ class PlanillaCalculatorService
                 ];
             }
         }
-        $otrosDesc = round($otrosDesc, 2);
+        $otrosDesc = $this->cc($otrosDesc);
 
-        $totalDescEmp = round($afpEmp + $isssEmp + $renta + $otrosDesc, 2);
+        $totalDescEmp = $this->cc($afpEmp + $isssEmp + $renta + $otrosDesc);
 
         // Neto = total gravado − total descuentos
-        $salarioNeto = round($totalGravado - $totalDescEmp, 2);
+        $salarioNeto = $this->cc($totalGravado - $totalDescEmp);
 
         // Cargas patronales sobre la misma base gravable — pensionados exentos de ISSS patronal
         $afpPat      = $this->calcularAFPPatronal($totalGravado);
         $isssPat     = $esPensionado ? 0.0 : $this->calcularISSSPatronal($totalGravado);
         $insaforpPat = $this->calcularINCAF($totalGravado);
-        $totalPat    = round($afpPat + $isssPat + $insaforpPat, 2);
-        $costoTotal  = round($totalGravado + $totalPat, 2);
+        $totalPat    = $this->cc($afpPat + $isssPat + $insaforpPat);
+        $costoTotal  = $this->cc($totalGravado + $totalPat);
 
         return [
-            'salario_base'             => round($salarioMensual, 2),
+            'salario_base'             => $this->cc($salarioMensual),
             'dias_quincena'            => $diasQuincena,
-            'dias_laborados'           => round($diasLaborados, 2),
+            'dias_laborados'           => $this->cc($diasLaborados),
             'salario_proporcional'     => $salarioProp,
             'afp_empleado'             => $afpEmp,
             'isss_empleado'            => $isssEmp,
@@ -351,11 +357,11 @@ class PlanillaCalculatorService
         }
 
         return [
-            'total_salarios'       => round($totalSalarios,       2),
-            'total_descuentos'     => round($totalDescuentos,     2),
-            'total_patronal'       => round($totalPatronal,       2),
-            'total_neto'           => round($totalNeto,           2),
-            'total_bonificaciones' => round($totalBonificaciones, 2),
+            'total_salarios'       => $this->cc($totalSalarios),
+            'total_descuentos'     => $this->cc($totalDescuentos),
+            'total_patronal'       => $this->cc($totalPatronal),
+            'total_neto'           => $this->cc($totalNeto),
+            'total_bonificaciones' => $this->cc($totalBonificaciones),
         ];
     }
 }

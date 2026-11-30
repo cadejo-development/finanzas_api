@@ -38,25 +38,31 @@ class PlanillaSalariosService
 
     public function __construct(private PlanillaCalculatorService $calc) {}
 
+    /** Redondeo hacia arriba al centavo (ceil en 2 decimales). */
+    private function cc(float $value): float
+    {
+        return ceil($value * 100) / 100;
+    }
+
     // ─── Fórmulas atómicas ─────────────────────────────────────────────────────
 
     public function montoHorasExtras(float $salBase, float $horas): float
     {
         return $horas > 0
-            ? round(($salBase / self::HORAS_MES) * self::FACTOR_HORA_EXTRA * $horas, 2)
+            ? $this->cc(($salBase / self::HORAS_MES) * self::FACTOR_HORA_EXTRA * $horas)
             : 0.0;
     }
 
     public function montoNocturnidades(float $salBase, float $horas): float
     {
         return $horas > 0
-            ? round(($salBase / self::HORAS_MES) * self::FACTOR_NOCTURNIDAD * $horas, 2)
+            ? $this->cc(($salBase / self::HORAS_MES) * self::FACTOR_NOCTURNIDAD * $horas)
             : 0.0;
     }
 
     public function montoAsueto(float $salBase, int $dias): float
     {
-        return $dias > 0 ? round(($salBase / 30) * $dias, 2) : 0.0;
+        return $dias > 0 ? $this->cc(($salBase / 30) * $dias) : 0.0;
     }
 
     /**
@@ -65,7 +71,7 @@ class PlanillaSalariosService
      */
     public function primaVacaciones(float $salBase): float
     {
-        return round(($salBase / 2) * self::FACTOR_PRIMA_VACACIONES, 2);
+        return $this->cc(($salBase / 2) * self::FACTOR_PRIMA_VACACIONES);
     }
 
     /**
@@ -123,6 +129,10 @@ class PlanillaSalariosService
         }
 
         if (!$aniversario) return null;
+
+        // Guardia: el empleado debe haber completado al menos 1 año al fin del período.
+        // Si addYear(fecha_ingreso) > fechaFin, aún no cumple el año → no aplica prima.
+        if ($ingreso->copy()->addYear()->gt($fechaFin)) return null;
 
         // Caso 1 — normal: aniversario en la quincena actual
         if ($aniversario->between($fechaInicio, $fechaFin)) {
@@ -261,7 +271,7 @@ class PlanillaSalariosService
         $montoVacaciones = $this->calcularMontoVacaciones($emp, $fechaInicio, $fechaFin, (float) $diasLab);
 
         // Total extras gravados: base para AFP, ISSS y Renta junto con salario proporcional
-        $extrasGravados = round($salarioAsueto + $montoExt + $montoNoct + $montoVacaciones, 2);
+        $extrasGravados = $this->cc($salarioAsueto + $montoExt + $montoNoct + $montoVacaciones);
 
         // Si no devengó salario: no aplicar órdenes de descuento ese período
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
@@ -277,10 +287,10 @@ class PlanillaSalariosService
         // El salario_neto ya los incluye desde calcularPlanillaEmpleado — NO agregar de nuevo
         $resultado['dias_asueto']              = $diasAsueto;
         $resultado['salario_asueto']           = $salarioAsueto;
-        $resultado['horas_extras']             = round($horasExt, 2);
+        $resultado['horas_extras']             = $this->cc($horasExt);
         $resultado['horas_extras_override']    = $extOverride;
         $resultado['monto_horas_extras']       = $montoExt;
-        $resultado['horas_nocturnas']          = round($horasNoct, 2);
+        $resultado['horas_nocturnas']          = $this->cc($horasNoct);
         $resultado['horas_nocturnas_override'] = $noctOverride;
         $resultado['monto_nocturnidades']      = $montoNoct;
         $resultado['vacaciones']               = $montoVacaciones;
@@ -309,15 +319,14 @@ class PlanillaSalariosService
      */
     public function recalcularNetoLinea(PlanillaLinea $linea): float
     {
-        return round(
+        return $this->cc(
             (float) $linea->salario_proporcional
             + (float) ($linea->salario_asueto        ?? 0)
             + (float) ($linea->bonificaciones         ?? 0)
             + (float) ($linea->monto_horas_extras     ?? 0)
             + (float) ($linea->monto_nocturnidades    ?? 0)
             + (float) ($linea->vacaciones             ?? 0)
-            - (float) $linea->total_descuentos_empleado,
-            2
+            - (float) $linea->total_descuentos_empleado
         );
     }
 
@@ -334,7 +343,7 @@ class PlanillaSalariosService
             'total_neto'       => $lineas->sum(fn($l) => (float) $l->salario_neto),
         ];
 
-        $planilla->update(array_map(fn($v) => round($v, 2), $totals));
+        $planilla->update(array_map(fn($v) => $this->cc($v), $totals));
     }
 
     // ─── Carga de contexto ─────────────────────────────────────────────────────
@@ -705,7 +714,7 @@ class PlanillaSalariosService
                 : substr((string) $asueto->fecha, 0, 10);
             $fechasNormal = $ctx['horariosAsueto'][$eid] ?? [];
             if (!in_array($fechaStr, $fechasNormal)) continue;
-            $montoAsueto = round(($salBase / 30), 2);
+            $montoAsueto = $this->cc($salBase / 30);
             $rows[] = [
                 'planilla_id'  => $planillaId,
                 'empleado_id'  => $eid,
@@ -1056,7 +1065,7 @@ class PlanillaSalariosService
             }
         }
 
-        return array_map(fn($h) => round($h, 2), $result);
+        return array_map(fn($h) => $this->cc($h), $result);
     }
 
     public function getNocturnidadesMap(array $empIds, int $anioP, int $mesP, int $quincenaP): array
@@ -1099,7 +1108,7 @@ class PlanillaSalariosService
             $result[$eid] = ($result[$eid] ?? 0.0) + $noct / 60.0;
         }
 
-        return array_map(fn($h) => round($h, 2), $result);
+        return array_map(fn($h) => $this->cc($h), $result);
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -1148,7 +1157,7 @@ class PlanillaSalariosService
             ->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)
             ->count();
 
-        return round($total, 2);
+        return $this->cc($total);
     }
 
     public function diasSolapados($inicio, $fin, Carbon $desde, Carbon $hasta): int
