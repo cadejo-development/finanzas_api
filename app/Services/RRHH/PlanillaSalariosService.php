@@ -70,17 +70,50 @@ class PlanillaSalariosService
 
     /**
      * Calcula si corresponde pagar prima de vacaciones y retorna el monto.
-     * Retorna 0.0 si el empleado no cumple aniversario en la quincena dada.
+     * Retorna 0.0 si el empleado no cumple aniversario en la quincena dada,
+     * si tuvo 0 días laborados, o si el pago ya fue realizado este año.
+     * Soporta pago diferido: si el aniversario cayó en quincena sin días y el empleado
+     * ya regresó (diasLab > 0), aplica la prima en la quincena actual.
+     *
+     * @param float $diasLab  -1 = desconocido (solo verifica quincena actual, legacy)
      */
-    public function calcularMontoVacaciones(array $emp, Carbon $fechaInicio, Carbon $fechaFin): float
+    public function calcularMontoVacaciones(array $emp, Carbon $fechaInicio, Carbon $fechaFin, float $diasLab = -1.0): float
     {
         $fechaIngreso = $emp['fecha_ingreso'] ?? null;
         if (!$fechaIngreso) return 0.0;
 
         $salBase = (float) ($emp['salario_base'] ?? 0);
-        $ingreso = Carbon::parse($fechaIngreso);
+        $eid     = (int) ($emp['id'] ?? 0);
 
-        if ($ingreso->gte($fechaInicio)) return 0.0;
+        $aniversario = $this->aniversarioVacacionesAplicable($eid, $fechaIngreso, $fechaInicio, $fechaFin, $diasLab);
+        return $aniversario ? $this->primaVacaciones($salBase) : 0.0;
+    }
+
+    /**
+     * Determina si corresponde pagar prima de vacaciones y retorna la fecha del aniversario.
+     * Retorna null si: diasLab=0, no hay aniversario en el período relevante, o ya fue pagado.
+     *
+     * Lógica:
+     *  1. Normal: aniversario cae en la quincena actual.
+     *  2. Diferido: aniversario cayó en quincena reciente (≤62 días) donde el empleado tuvo
+     *     0 días laborados, el empleado ahora regresa (diasLab > 0) y el pago no se realizó.
+     *
+     * @param float $diasLab  -1 = desconocido (solo verifica caso normal, comportamiento legacy)
+     */
+    private function aniversarioVacacionesAplicable(
+        int $eid,
+        ?string $fechaIngreso,
+        Carbon $fechaInicio,
+        Carbon $fechaFin,
+        float $diasLab
+    ): ?Carbon {
+        if (!$fechaIngreso) return null;
+
+        $ingreso = Carbon::parse($fechaIngreso);
+        if ($ingreso->gte($fechaInicio)) return null;
+
+        // Sin días laborados: no pagar prima este período
+        if ($diasLab === 0.0) return null;
 
         $anioQ = $fechaInicio->year;
         try {
@@ -89,9 +122,46 @@ class PlanillaSalariosService
             $aniversario = Carbon::create($anioQ, $ingreso->month, 28);
         }
 
-        return ($aniversario && $aniversario->between($fechaInicio, $fechaFin))
-            ? $this->primaVacaciones($salBase)
-            : 0.0;
+        if (!$aniversario) return null;
+
+        // Caso 1 — normal: aniversario en la quincena actual
+        if ($aniversario->between($fechaInicio, $fechaFin)) {
+            return $aniversario;
+        }
+
+        // Caso 2 — diferido: aniversario en quincena pasada reciente con 0 días
+        if ($diasLab > 0 && $eid > 0 && $aniversario->lt($fechaInicio)) {
+            if ((int) $aniversario->diffInDays($fechaInicio) <= 62) {
+                // ¿Ya se realizó el pago de prima este año?
+                $yaPagado = DB::connection('rrhh')
+                    ->table('planilla_movimientos')
+                    ->where('empleado_id', $eid)
+                    ->where('tipo', 'pago_vacaciones')
+                    ->where('estado', 'activo')
+                    ->whereYear('fecha_inicio', $aniversario->year)
+                    ->exists();
+
+                if (!$yaPagado) {
+                    // ¿El aniversario cayó en una quincena donde el empleado tuvo 0 días?
+                    $enQuincenaSinDias = DB::connection('rrhh')
+                        ->table('planilla_lineas as pl')
+                        ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
+                        ->where('pl.empleado_id', $eid)
+                        ->where('pl.dias_laborados', 0)
+                        ->where('pl.estado', 'activo')
+                        ->where('p.tipo', 'salarios')
+                        ->where('p.fecha_inicio', '<=', $aniversario->toDateString())
+                        ->where('p.fecha_fin', '>=', $aniversario->toDateString())
+                        ->exists();
+
+                    if ($enQuincenaSinDias) {
+                        return $aniversario;
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
     // ─── Cálculo de línea de empleado ─────────────────────────────────────────
@@ -148,9 +218,11 @@ class PlanillaSalariosService
             : min($diasQuincena, max(0, $diasEfectivos - $diasNoTrab));
 
         $esPensionado = (bool) ($emp['es_pensionado'] ?? false);
+        // Si no devengó salario: no aplicar órdenes de descuento ese período
+        $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
         $resultado = $this->calc->calcularPlanillaEmpleado(
             $salBase, (float) $diasLab, $diasQuincena,
-            $ctx['ordenesMap'][$eid]      ?? [],
+            $ordenesEmp,
             $ctx['bonificacionesMap'][$eid] ?? [],
             $esPensionado
         );
@@ -186,7 +258,7 @@ class PlanillaSalariosService
         }
 
         // Prima de vacaciones (Art. 177 CT-SV)
-        $montoVacaciones = $this->calcularMontoVacaciones($emp, $fechaInicio, $fechaFin);
+        $montoVacaciones = $this->calcularMontoVacaciones($emp, $fechaInicio, $fechaFin, (float) $diasLab);
         $resultado['vacaciones'] = $montoVacaciones;
         if ($montoVacaciones > 0) {
             $resultado['salario_neto'] = round($resultado['salario_neto'] + $montoVacaciones, 2);
@@ -489,6 +561,15 @@ class PlanillaSalariosService
 
         $rows = [];
 
+        // Días laborados del empleado en esta planilla (para suprimir ODDs/vacaciones en ausencia total)
+        $lineaDiasLab  = DB::connection('rrhh')
+            ->table('planilla_lineas')
+            ->where('planilla_id', $planillaId)
+            ->where('empleado_id', $eid)
+            ->where('estado', 'activo')
+            ->value('dias_laborados');
+        $diasLaborados = $lineaDiasLab !== null ? (float) $lineaDiasLab : -1.0;
+
         // Permisos
         foreach ($ctx['permisos']->where('empleado_id', $eid) as $p) {
             $categoria = $p->tipoPermiso?->categoria ?? 'con_goce';
@@ -670,54 +751,48 @@ class PlanillaSalariosService
             ];
         }
 
-        // Órdenes de descuento activas
-        foreach ($ctx['ordenesMap'][$eid] ?? [] as $ord) {
-            $monto = (float) $ord['monto_quincenal'];
-            if ($monto <= 0) continue;
-            $acreedor = $ord['acreedor_nombre'] ?? null;
-            $concepto = $ord['concepto'] ?? 'Orden de descuento';
-            $rows[] = [
-                'planilla_id'  => $planillaId,
-                'empleado_id'  => $eid,
-                'tipo'         => 'orden_descuento',
-                'concepto'     => $acreedor ? "{$acreedor} — {$concepto}" : $concepto,
-                'fecha_inicio' => null,
-                'fecha_fin'    => null,
-                'dias'         => 0,
-                'monto'        => -$monto,
-                'referencia_id'=> $ord['acreedor_id'] ?? null,
-                'created_at'   => now(),
-                'updated_at'   => now(),
-            ];
+        // Órdenes de descuento activas (se omiten si el empleado no devengó salario)
+        if ($diasLaborados !== 0.0) {
+            foreach ($ctx['ordenesMap'][$eid] ?? [] as $ord) {
+                $monto = (float) $ord['monto_quincenal'];
+                if ($monto <= 0) continue;
+                $acreedor = $ord['acreedor_nombre'] ?? null;
+                $concepto = $ord['concepto'] ?? 'Orden de descuento';
+                $rows[] = [
+                    'planilla_id'  => $planillaId,
+                    'empleado_id'  => $eid,
+                    'tipo'         => 'orden_descuento',
+                    'concepto'     => $acreedor ? "{$acreedor} — {$concepto}" : $concepto,
+                    'fecha_inicio' => null,
+                    'fecha_fin'    => null,
+                    'dias'         => 0,
+                    'monto'        => -$monto,
+                    'referencia_id'=> $ord['acreedor_id'] ?? null,
+                    'created_at'   => now(),
+                    'updated_at'   => now(),
+                ];
+            }
         }
 
-        // Pago de vacaciones al cumplir aniversario (Art. 177 CT-SV)
-        if ($fechaIngreso) {
-            $ingreso = Carbon::parse($fechaIngreso);
-            if ($ingreso->lt($fechaInicio)) {
-                $anioQ = $fechaInicio->year;
-                try {
-                    $aniversario = Carbon::create($anioQ, $ingreso->month, $ingreso->day);
-                } catch (\Exception $e) {
-                    $aniversario = Carbon::create($anioQ, $ingreso->month, 28);
-                }
-                if ($aniversario && $aniversario->between($fechaInicio, $fechaFin)) {
-                    $montoVacaciones = $this->primaVacaciones($salBase);
-                    $rows[] = [
-                        'planilla_id'   => $planillaId,
-                        'empleado_id'   => $eid,
-                        'tipo'          => 'pago_vacaciones',
-                        'concepto'      => "Pago vacaciones ({$anioQ})",
-                        'fecha_inicio'  => $aniversario->toDateString(),
-                        'fecha_fin'     => $aniversario->toDateString(),
-                        'dias'          => 0,
-                        'monto'         => $montoVacaciones,
-                        'referencia_id' => null,
-                        'created_at'    => now(),
-                        'updated_at'    => now(),
-                    ];
-                }
-            }
+        // Pago de vacaciones al cumplir aniversario (Art. 177 CT-SV).
+        // Se omite si no devengó salario; se difiere si retorna de licencia prolongada.
+        $aniversarioVac = $this->aniversarioVacacionesAplicable(
+            $eid, $fechaIngreso, $fechaInicio, $fechaFin, $diasLaborados
+        );
+        if ($aniversarioVac !== null) {
+            $rows[] = [
+                'planilla_id'   => $planillaId,
+                'empleado_id'   => $eid,
+                'tipo'          => 'pago_vacaciones',
+                'concepto'      => "Pago vacaciones ({$aniversarioVac->year})",
+                'fecha_inicio'  => $aniversarioVac->toDateString(),
+                'fecha_fin'     => $aniversarioVac->toDateString(),
+                'dias'          => 0,
+                'monto'         => $this->primaVacaciones($salBase),
+                'referencia_id' => null,
+                'created_at'    => now(),
+                'updated_at'    => now(),
+            ];
         }
 
         // Filtrar los que ya tienen un movimiento anulado con el mismo fingerprint
