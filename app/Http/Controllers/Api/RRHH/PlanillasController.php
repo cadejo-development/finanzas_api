@@ -1352,40 +1352,61 @@ class PlanillasController extends RRHHBaseController
         $systemBonif = array_sum(array_column($bonifMapEmp[$eid] ?? [], 'monto'));
         $totalBonif  = round($systemBonif + $bonificacionManual, 2);
 
-        $totalDesc = round(
-            (float) $linea->afp_empleado + (float) $linea->isss_empleado +
-            (float) $linea->renta + $otrosDesc, 2
-        );
-        $salNeto = round(
-            (float) $linea->salario_proporcional + $salAsueto + $montoExtras +
-            $montoNoct + $totalBonif + $comisiones + $montoVacac + $otrosIngresos - $totalDesc, 2
+        // Recalcular AFP/ISSS/Renta sobre el total gravable real del período.
+        // Comisiones, bonificaciones (auto+manual), asueto, extras, noct y vacaciones
+        // son todos gravados — se incluyen en la base antes de calcular descuentos de ley.
+        $esPensionadoEmp = (bool) DB::connection('pgsql')
+            ->table('empleados')->where('id', $eid)->value('es_pensionado');
+
+        $totalGravado = round(
+            (float) $linea->salario_proporcional + $totalBonif +
+            $salAsueto + $montoExtras + $montoNoct + $montoVacac + $comisiones, 2
         );
 
+        $afpEmp   = $this->calc->calcularAFPEmpleado($totalGravado);
+        $isssEmp  = $esPensionadoEmp ? 0.0 : $this->calc->calcularISSSEmpleado($totalGravado);
+        $baseRenta = round($totalGravado - $afpEmp - $isssEmp, 2);
+        $renta    = $this->calc->calcularRenta($baseRenta);
+
+        $afpPat   = $this->calc->calcularAFPPatronal($totalGravado);
+        $isssPat  = $esPensionadoEmp ? 0.0 : $this->calc->calcularISSSPatronal($totalGravado);
+        $incafPat = $this->calc->calcularINCAF($totalGravado);
+        $totalPat = round($afpPat + $isssPat + $incafPat, 2);
+
+        // Otros ingresos no gravados (entran al neto pero no a la base tributaria)
+        $totalDesc  = round($afpEmp + $isssEmp + $renta + $otrosDesc, 2);
+        $salNeto    = round($totalGravado + $otrosIngresos - $totalDesc, 2);
+        $costoTotal = round($totalGravado + $otrosIngresos + $totalPat, 2);
+
         $update = [
-            'otros_descuentos'          => round($otrosDesc,          2),
+            // Descuentos de ley recalculados sobre base completa
+            'afp_empleado'              => $afpEmp,
+            'isss_empleado'             => $isssEmp,
+            'renta'                     => $renta,
+            'afp_patronal'              => $afpPat,
+            'isss_patronal'             => $isssPat,
+            'insaforp_patronal'         => $incafPat,
+            'total_patronal'            => $totalPat,
+            'costo_total'               => $costoTotal,
+            // Totales
+            'otros_descuentos'          => round($otrosDesc,   2),
             'total_descuentos_empleado' => $totalDesc,
             'salario_neto'              => $salNeto,
-            'monto_horas_extras'        => round($montoExtras,        2),
-            'horas_extras'              => round($horasExtras,        2),
-            'monto_nocturnidades'       => round($montoNoct,          2),
-            'dias_asueto'               => round($diasAsueto,         2),
-            'salario_asueto'            => round($salAsueto,          2),
-            'vacaciones'                => round($montoVacac,         2),
-            'comisiones'                => round($comisiones,         2),
+            // Desglose ingresos
+            'monto_horas_extras'        => round($montoExtras, 2),
+            'horas_extras'              => round($horasExtras, 2),
+            'monto_nocturnidades'       => round($montoNoct,   2),
+            'dias_asueto'               => round($diasAsueto,  2),
+            'salario_asueto'            => round($salAsueto,   2),
+            'vacaciones'                => round($montoVacac,  2),
+            'comisiones'                => round($comisiones,  2),
             'bonificaciones'            => $totalBonif,
-            'otros_ingresos'            => round($otrosIngresos,      2),
+            'otros_ingresos'            => round($otrosIngresos, 2),
         ];
 
         if ($diasOverride !== null) {
             $update['dias_laborados']       = $linea->dias_laborados;
             $update['salario_proporcional'] = $linea->salario_proporcional;
-            $update['afp_empleado']         = $linea->afp_empleado;
-            $update['isss_empleado']        = $linea->isss_empleado;
-            $update['renta']                = $linea->renta;
-            $update['afp_patronal']         = $linea->afp_patronal;
-            $update['isss_patronal']        = $linea->isss_patronal;
-            $update['insaforp_patronal']    = $linea->insaforp_patronal;
-            $update['total_patronal']       = $linea->total_patronal;
         }
 
         if ($horasNoct > 0) {
