@@ -155,14 +155,13 @@ class PlanillaSalariosService
                         ->where('p.fecha_fin', '>=', $aniversario->toDateString())
                         ->exists();
 
-                    // Criterio B: incapacidad o permiso sin goce registrado que cubra el aniversario
+                    // Criterio B: incapacidad registrada que cubra el aniversario
                     // (aplica cuando el empleado fue excluido de planillas durante la licencia)
                     $enLicencia = !$enQuincenaSinDias && DB::connection('rrhh')
                         ->table('incapacidades')
                         ->where('empleado_id', $eid)
                         ->where('fecha_inicio', '<=', $aniversario->toDateString())
                         ->where('fecha_fin', '>=', $aniversario->toDateString())
-                        ->whereNotIn('estado', ['rechazado', 'cancelado'])
                         ->exists();
 
                     if ($enQuincenaSinDias || $enLicencia) {
