@@ -55,16 +55,19 @@ const PG_CORE = {
 
 const PG_RRHH = { ...PG_CORE, database: 'rrhh_db' };
 
-const NIVEL_ACADEMICO_MAP = {
-  0: null,
-  1: 'primaria',
-  2: 'bachillerato',
-  3: 'tecnico',
-  4: 'universitario',
-  5: 'posgrado',
-  6: 'maestria',
-  7: 'doctorado',
-};
+function NIVEL_ACADEMICO_MAP(raw) {
+  if (!raw) return null;
+  const v = String(raw).trim().toUpperCase();
+  if (['BASICA', 'PRIMARIA', 'NOVENO'].some(x => v.startsWith(x) || v === x)) return 'primaria';
+  if (v.includes('BACHILLER')) return 'bachillerato';
+  if (v.includes('TECNICO') || v.includes('TÉCNICO')) return 'tecnico';
+  if (v.includes('UNIVERSITARI') || v.includes('UNIVERSIDAD') || v.includes('LICENCIADO') || v.includes('INGENIERO')) return 'universitario';
+  if (v.includes('PROFESIONAL GRADUADO') || v.includes('GRADUADO')) return 'universitario';
+  if (v.includes('POSGRADO') || v.includes('POST')) return 'posgrado';
+  if (v.includes('MAESTRIA') || v.includes('MAESTRÍA')) return 'maestria';
+  if (v.includes('DOCTORADO')) return 'doctorado';
+  return null;
+}
 
 const ts    = () => new Date().toTimeString().slice(0, 8);
 const log   = s  => console.log(`[${ts()}] ${s}`);
@@ -169,7 +172,7 @@ async function main() {
       const segVida   = clean(e.empNumSeguroVida, 50);
       const ansp      = clean(e.empNumANSP, 50);
       const fAnsp     = fmtDate(e.empFechaTituloANSP);
-      const nivel     = NIVEL_ACADEMICO_MAP[e.empNivelAcademico] ?? null;
+      const nivel     = NIVEL_ACADEMICO_MAP(e.empNivelAcademico);
 
       if (nomPadre  && !dp.nombre_padre?.trim())       dpUpdates.nombre_padre   = nomPadre;
       if (nomMadre  && !dp.nombre_madre?.trim())       dpUpdates.nombre_madre   = nomMadre;
