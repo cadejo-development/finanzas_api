@@ -31,6 +31,24 @@ class NuevoColaboradorController extends RRHHBaseController
     }
 
     // ─────────────────────────────────────────────────────────────────────────
+    // GET /api/rrhh/admin/departamentos-select?sucursal_id=X
+    // ─────────────────────────────────────────────────────────────────────────
+    public function departamentosSelect(Request $request): JsonResponse
+    {
+        $q = DB::connection('pgsql')
+            ->table('departamentos')
+            ->where('activo', true)
+            ->orderBy('nombre')
+            ->select('id', 'nombre', 'codigo');
+
+        if ($request->filled('sucursal_id')) {
+            $q->where('sucursal_id', (int) $request->sucursal_id);
+        }
+
+        return response()->json(['success' => true, 'data' => $q->get()]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // GET /api/rrhh/admin/cargos
     // ─────────────────────────────────────────────────────────────────────────
     public function cargos(Request $request): JsonResponse
