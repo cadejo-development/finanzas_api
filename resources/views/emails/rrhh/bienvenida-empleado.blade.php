@@ -91,8 +91,14 @@
             </tr>
             <tr>
               <td style="padding:8px 18px 16px;border-top:1px solid #f3f4f6;">
-                <p class="cred-label" style="margin:0 0 2px;color:#6b7280;font-size:11px;text-transform:uppercase;letter-spacing:1px;font-weight:600;">Contraseña temporal</p>
-                <p class="cred-value" style="margin:0;color:#111827;font-size:16px;font-weight:700;letter-spacing:2px;font-family:monospace;">{{ $passwordTemporal }}</p>
+                <p class="cred-label" style="margin:0 0 6px;color:#6b7280;font-size:11px;text-transform:uppercase;letter-spacing:1px;font-weight:600;">Contraseña temporal</p>
+                <table cellpadding="0" cellspacing="0">
+                  <tr>
+                    <td style="background:#1a1a1a;border-radius:6px;padding:10px 20px;">
+                      <p style="margin:0;color:#f59e0b;font-size:20px;font-weight:700;letter-spacing:4px;font-family:'Courier New',Courier,monospace;text-transform:none;">{{ $passwordTemporal }}</p>
+                    </td>
+                  </tr>
+                </table>
               </td>
             </tr>
           </table>
