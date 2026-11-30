@@ -340,11 +340,12 @@ class PlanillasController extends RRHHBaseController
             $comisiones = (float) ($l->comisiones ?? 0);
             $vac        = (float) ($l->vacaciones ?? 0);
 
-            // AFP: desglosar según entidad registrada en expediente
+            // AFP/IPSFA: desglosar según entidad registrada en expediente
             $afpEntidad = $afpDoc ? strtoupper($afpDoc->entidad_emisora ?? '') : '';
             $afpTotal   = (float) $l->afp_empleado;
             $afpCrecer  = str_contains($afpEntidad, 'CRECER') ? $afpTotal : 0.0;
             $afpConfia  = str_contains($afpEntidad, 'CONFIA') || str_contains($afpEntidad, 'CONFÍA') ? $afpTotal : 0.0;
+            $afpIpsfa   = str_contains($afpEntidad, 'IPSFA') ? $afpTotal : 0.0;
 
             // Observaciones — alertas de datos faltantes o inconsistencias
             $obs = [];
@@ -353,7 +354,7 @@ class PlanillasController extends RRHHBaseController
             }
             if (!$afpDoc || $afpEntidad === '') {
                 $obs[] = 'Sin AFP registrada';
-            } elseif ($afpCrecer === 0.0 && $afpConfia === 0.0 && $afpTotal > 0) {
+            } elseif ($afpCrecer === 0.0 && $afpConfia === 0.0 && $afpIpsfa === 0.0 && $afpTotal > 0) {
                 $obs[] = 'AFP no identificada: ' . ($afpDoc->entidad_emisora ?? '');
             }
             if ((float) $l->salario_base <= 0) {
@@ -382,6 +383,7 @@ class PlanillasController extends RRHHBaseController
                 'total_ingresos'            => round($salProp + $salAsueto + $montoHE + $montoNoct + $bonif + $comisiones + $vac, 2),
                 'afp_crecer'                => $afpCrecer,
                 'afp_confia'                => $afpConfia,
+                'ipsfa_empleado'            => $afpIpsfa,
                 'afp_empleado'              => $afpTotal,
                 'isss_empleado'             => (float) $l->isss_empleado,
                 'renta'                     => (float) $l->renta,
@@ -416,6 +418,7 @@ class PlanillasController extends RRHHBaseController
                     'total_afp_empleado'    => $filas->sum('afp_empleado'),
                     'total_afp_crecer'      => $filas->sum('afp_crecer'),
                     'total_afp_confia'      => $filas->sum('afp_confia'),
+                    'total_ipsfa_empleado'  => $filas->sum('ipsfa_empleado'),
                     'total_isss_empleado'   => $filas->sum('isss_empleado'),
                     'total_renta'           => $filas->sum('renta'),
                     'total_otros_descuentos'=> $filas->sum('otros_descuentos'),
