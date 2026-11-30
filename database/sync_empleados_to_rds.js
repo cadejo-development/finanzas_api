@@ -38,8 +38,40 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') }
 const sql      = require('mssql');
 const { Pool } = require('pg');
 const bcrypt   = require('bcryptjs');
+const { execSync } = require('child_process');
+const path     = require('path');
 const { createLogger } = require('./_dbLogger');
 const dbLog = createLogger('sync_empleados_to_rds.js');
+
+const ARTISAN  = path.join(__dirname, '..', 'artisan');
+const PHP_BINS = [
+  process.env.PHP_BINARY,
+  'C:\\Users\\administrator\\.config\\herd\\bin\\php83\\php.exe',
+  'C:\\Users\\administrator\\.config\\herd\\bin\\php84\\php.exe',
+  'php',
+].filter(Boolean);
+
+function findPhp() {
+  for (const bin of PHP_BINS) {
+    try { execSync(`"${bin}" -r "echo 1;"`, { stdio: 'pipe', timeout: 5000 }); return bin; }
+    catch { /* intentar siguiente */ }
+  }
+  return 'php';
+}
+const PHP_BIN = findPhp();
+
+function enviarBienvenida(email, nombre) {
+  const safeEmail  = email.replace(/"/g, '');
+  const safeNombre = nombre.replace(/"/g, '');
+  try {
+    execSync(
+      `"${PHP_BIN}" "${ARTISAN}" rrhh:bienvenida-email "${safeEmail}" "${safeNombre}"`,
+      { timeout: 30000, stdio: 'inherit' }
+    );
+  } catch (err) {
+    log(`  ⚠ No se pudo enviar bienvenida a ${email}: ${err.message}`);
+  }
+}
 
 function fmtDate(d) {
   if (!d) return null;
@@ -362,6 +394,7 @@ async function crearCuentasEmpleados(pg) {
         [userId, ahora, emp.id]);
 
       log(`  ✓ Cuenta creada: ${nombre} <${email}> → user_id=${userId}`);
+      enviarBienvenida(email, nombre);
       creadas++;
     } catch (e) {
       log(`  ✗ Error al crear cuenta para ${nombre} <${email}>: ${e.message}`);
