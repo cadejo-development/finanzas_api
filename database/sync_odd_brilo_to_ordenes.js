@@ -63,6 +63,7 @@ const ACREEDOR_MAP = {
   'FSV':               { nombre: 'Fondo Social para la Vivienda (FSV)',    tipo: 2 },
   'AHORRO MMTO':       { nombre: 'Ahorro Mantenimiento',                   tipo: 5 },
   'BANCO HIPOTECARIO': { nombre: 'Banco Hipotecario',                      tipo: 1 },
+  'BANCO INDUSTRIA':   { nombre: 'Banco Industria',                        tipo: 1 },
   'BANCO AZUL':        { nombre: 'Banco Azul',                             tipo: 1 },
   'BANCO CUSCATLAN':   { nombre: 'Banco Cuscatlán',                        tipo: 1 },
   'PRESTAFACIL ACCIONES INTEGRADAS, S.A. DE C.V.': { nombre: 'Prestafacil Acciones Integradas',  tipo: 5 },

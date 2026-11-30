@@ -23,7 +23,8 @@ class PlanillaCalculatorService
     /** Días estándar por quincena (30-day month standard, El Salvador). */
     public const DIAS_QUINCENA = 15;
 
-    private const ISSS_MAX_EMP = 15.00; // máximo descuento ISSS empleado por quincena
+    private const ISSS_MAX_EMP  = 15.00; // máximo descuento ISSS empleado por quincena ($30/mes → $15/quinc)
+    private const INCAF_MAX_PAT = 5.00;  // máximo aporte INCAF patronal por quincena ($10/mes → $5/quinc)
 
     // Caché estático a nivel de request (sin depender del driver de caché de Laravel)
     private static array $configCache = [];
@@ -189,13 +190,14 @@ class PlanillaCalculatorService
     }
 
     /**
-     * INCAF aporte patronal (1%, sin tope).
+     * INCAF aporte patronal (1%, tope $5 por quincena = $10/mes).
      */
     public function calcularINCAF(float $salario): float
     {
-        $cfg = $this->getConfig();
-        $pct = ($cfg['insaforp_patronal_porcentaje'] ?? 1.00) / 100;
-        return $this->cc($salario * $pct);
+        $cfg  = $this->getConfig();
+        $pct  = ($cfg['insaforp_patronal_porcentaje'] ?? 1.00) / 100;
+        $calc = $this->cc($salario * $pct);
+        return $this->cc(min($calc, self::INCAF_MAX_PAT));
     }
 
     /**
