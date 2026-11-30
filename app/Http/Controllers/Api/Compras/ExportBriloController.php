@@ -185,7 +185,7 @@ class ExportBriloController extends Controller
         return response()->streamDownload(function () use ($filas, $idsCompuestas) {
             $handle = fopen('php://output', 'w');
             fwrite($handle, "\xEF\xBB\xBF");
-            fputcsv($handle, $this->venCabecera());
+            fputcsv($handle, array_merge($this->venCabecera(), ['Nuevo Código', '¿Aplica a Propina?']));
 
             foreach ($filas as $fila) {
                 // Sub-recetas siempre usan TANDA (UNID0029) como Presentación Base en Brilo
@@ -224,6 +224,8 @@ class ExportBriloController extends Controller
                     '',                                     // AO Descripción Extendida
                     '', '',                                 // AP-AQ Centro de Costos
                     '', '', '',                             // AR-AT
+                    '',                                     // AU Nuevo Código (vacío)
+                    'SI',                                   // AV ¿Aplica a Propina?
                 ]);
             }
 
@@ -252,8 +254,13 @@ class ExportBriloController extends Controller
         $nivel            = $request->query('nivel') ? (int) $request->query('nivel') : null;
         $tipoReceta       = $request->query('tipo_receta');
         $soloConCodigo    = (bool) $request->query('solo_con_codigo', 1);
-        $estadoId         = $request->query('estado_id') ? (int) $request->query('estado_id') : null;
         $soloModificados  = (bool) $request->query('solo_modificados', 1);
+
+        // estado_ids: múltiples estados separados por coma (ej: "3,4")
+        $estadoIds        = array_values(array_filter(
+            array_map('intval', explode(',', $request->query('estado_ids', ''))),
+            fn ($v) => $v > 0
+        ));
 
         // Filtros opcionales de sub-selección
         $categoriaIds = array_values(array_filter(
@@ -329,7 +336,7 @@ class ExportBriloController extends Controller
             $query->where('r.tipo_receta', $tipoReceta);
         }
 
-        if ($estadoId)              $query->where('r.estado_id', $estadoId);
+        if (count($estadoIds))      $query->whereIn('r.estado_id', $estadoIds);
         if (count($categoriaIds))   $query->whereIn('r.categoria_id', $categoriaIds);
         if (count($recetaIds))      $query->whereIn('r.id', $recetaIds);
 
