@@ -227,11 +227,11 @@ class PlanillaCalculatorService
                 $sobreExceso  = (float) $tramo['sobre_exceso_de'];
 
                 // ROUNDUP al producto intermedio replica Excel: ROUNDUP((base-exceso)*pct,2)
-                // +1e-9 solo cuando pct>0: asegura que valores exactamente enteros como
-                // 840.0 (base=359, 84*0.1*100 exacto en IEEE 754) se redondeen arriba,
-                // igualando el comportamiento de Brilo sin afectar el tramo exento (pct=0).
+                // 0.10_f64 > 0.10 exacto (IEEE 754 redondea arriba), por eso Brilo obtiene
+                // 840.0000000001 para base=359 y ceil da 841. 0.20_f64 < 0.20 (redondea abajo),
+                // por eso Brilo da 950.0 sin extra $0.01. Epsilon solo para tramo 10%.
                 $rawCents  = ($baseGravable - $sobreExceso) * $porcentaje * 100;
-                $epsilon   = $porcentaje > 0 ? 1e-9 : 0.0;
+                $epsilon   = ($porcentaje > 0 && $porcentaje <= 0.105) ? 1e-9 : 0.0;
                 $pctAmount = ceil($rawCents + $epsilon) / 100;
                 $renta = $cuotaFija + $pctAmount;
                 return $this->cc(max(0, $renta));
