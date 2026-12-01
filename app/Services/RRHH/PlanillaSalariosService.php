@@ -38,10 +38,10 @@ class PlanillaSalariosService
 
     public function __construct(private PlanillaCalculatorService $calc) {}
 
-    /** Redondeo hacia arriba al centavo (ceil en 2 decimales). */
+    /** Redondear al centavo igual que Excel ROUND() — replica PlanillaCalculatorService::cc(). */
     private function cc(float $value): float
     {
-        return ceil($value * 100) / 100;
+        return floor($value * 100 + 0.5) / 100;
     }
 
     // ─── Fórmulas atómicas ─────────────────────────────────────────────────────
@@ -270,14 +270,11 @@ class PlanillaSalariosService
         // Prima de vacaciones (Art. 177 CT-SV)
         $montoVacaciones = $this->calcularMontoVacaciones($emp, $fechaInicio, $fechaFin, (float) $diasLab);
 
-        // Total extras gravados: valores RAW sin cc() intermedio para que el único redondeo
-        // sea el cc() de totalGravado — replica el ROUND() único de Excel y evita la
-        // inflación de float que ocurre cuando cc(X) como float > X original.
-        $extrasGravados =
-            ($diasAsueto > 0  ? ($salBase / 30.0) * $diasAsueto                                       : 0.0)
-            + ($horasExt  > 0.0 ? ($salBase / self::HORAS_MES) * self::FACTOR_HORA_EXTRA  * $horasExt  : 0.0)
-            + ($horasNoct > 0.0 ? ($salBase / self::HORAS_MES) * self::FACTOR_NOCTURNIDAD * $horasNoct  : 0.0)
-            + ($montoVacaciones > 0.0 ? ($salBase / 2.0) * self::FACTOR_PRIMA_VACACIONES               : 0.0);
+        // Total extras gravados: suma de los valores ya redondeados con cc() (ROUND, no CEIL)
+        // para replicar el comportamiento de Excel: ROUND individual por componente, luego
+        // un único ROUND final en totalGravado. No aplicar cc() adicional aquí ni usar
+        // aritmética raw (que diverge porque raw < cc()-redondeado cuando el 3er decimal ≥ 5).
+        $extrasGravados = $salarioAsueto + $montoExt + $montoNoct + $montoVacaciones;
 
         // Si no devengó salario: no aplicar órdenes de descuento ese período
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
