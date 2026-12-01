@@ -227,9 +227,10 @@ class PlanillaCalculatorService
                 $sobreExceso  = (float) $tramo['sobre_exceso_de'];
 
                 // ROUNDUP al producto intermedio replica Excel: ROUNDUP((base-exceso)*pct,2)
-                // Para bases cuyo producto tiene residuo float sub-centavo, ceil da +$0.01
-                // vs floor+0.5; los empleados donde el producto es 2dp exacto no cambian.
-                $pctAmount = ceil(($baseGravable - $sobreExceso) * $porcentaje * 100) / 100;
+                // +1e-9 asegura que valores exactamente enteros (p.ej. 840.0 para base=359)
+                // se redondeen arriba (ceil(840.0+1e-9)=841), igualando el comportamiento
+                // de Brilo donde ese mismo producto cae 1 bit por encima del entero exacto.
+                $pctAmount = ceil(($baseGravable - $sobreExceso) * $porcentaje * 100 + 1e-9) / 100;
                 $renta = $cuotaFija + $pctAmount;
                 return $this->cc(max(0, $renta));
             }
