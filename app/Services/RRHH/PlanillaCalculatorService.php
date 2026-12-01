@@ -226,7 +226,11 @@ class PlanillaCalculatorService
                 $porcentaje   = (float) $tramo['porcentaje'] / 100;
                 $sobreExceso  = (float) $tramo['sobre_exceso_de'];
 
-                $renta = $cuotaFija + ($baseGravable - $sobreExceso) * $porcentaje;
+                // ROUNDUP al producto intermedio replica Excel: ROUNDUP((base-exceso)*pct,2)
+                // Para bases cuyo producto tiene residuo float sub-centavo, ceil da +$0.01
+                // vs floor+0.5; los empleados donde el producto es 2dp exacto no cambian.
+                $pctAmount = ceil(($baseGravable - $sobreExceso) * $porcentaje * 100) / 100;
+                $renta = $cuotaFija + $pctAmount;
                 return $this->cc(max(0, $renta));
             }
         }
