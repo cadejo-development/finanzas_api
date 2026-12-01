@@ -270,8 +270,14 @@ class PlanillaSalariosService
         // Prima de vacaciones (Art. 177 CT-SV)
         $montoVacaciones = $this->calcularMontoVacaciones($emp, $fechaInicio, $fechaFin, (float) $diasLab);
 
-        // Total extras gravados: base para AFP, ISSS y Renta junto con salario proporcional
-        $extrasGravados = $this->cc($salarioAsueto + $montoExt + $montoNoct + $montoVacaciones);
+        // Total extras gravados: valores RAW sin cc() intermedio para que el único redondeo
+        // sea el cc() de totalGravado — replica el ROUND() único de Excel y evita la
+        // inflación de float que ocurre cuando cc(X) como float > X original.
+        $extrasGravados =
+            ($diasAsueto > 0  ? ($salBase / 30.0) * $diasAsueto                                       : 0.0)
+            + ($horasExt  > 0.0 ? ($salBase / self::HORAS_MES) * self::FACTOR_HORA_EXTRA  * $horasExt  : 0.0)
+            + ($horasNoct > 0.0 ? ($salBase / self::HORAS_MES) * self::FACTOR_NOCTURNIDAD * $horasNoct  : 0.0)
+            + ($montoVacaciones > 0.0 ? ($salBase / 2.0) * self::FACTOR_PRIMA_VACACIONES               : 0.0);
 
         // Si no devengó salario: no aplicar órdenes de descuento ese período
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
