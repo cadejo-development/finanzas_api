@@ -108,10 +108,21 @@ class PlanillaCalculatorService
 
     // ─── Cálculos por empleado ───────────────────────────────────────────────
 
-    /** Redondear al centavo más cercano (igual que Excel RRHH). */
+    /** Redondear al centavo más cercano (igual que Excel ROUND). */
     private function cc(float $value): float
     {
         return round($value, 2);
+    }
+
+    /**
+     * Truncar al centavo hacia abajo (igual que Excel ROUNDDOWN).
+     * RRHH usa ROUNDDOWN para tasas institucionales (AFP, ISSS, INCAF, IPSFA).
+     * PHP round() tiene un quirk que hace redondear ciertos valores .xx4999...
+     * hacia arriba, mientras Excel ROUND() y ROUNDDOWN los tratan literalmente.
+     */
+    private function rd(float $value): float
+    {
+        return floor($value * 100) / 100;
     }
 
     /**
@@ -134,7 +145,7 @@ class PlanillaCalculatorService
         $cfg  = $this->getConfig();
         $tope = $cfg['afp_tope_quincenal'] ?? 3814.59;
         $pct  = ($cfg['afp_empleado_porcentaje'] ?? 7.25) / 100;
-        return $this->cc(min($salario, $tope) * $pct);
+        return $this->rd(min($salario, $tope) * $pct);
     }
 
     /**
@@ -145,7 +156,7 @@ class PlanillaCalculatorService
         $cfg  = $this->getConfig();
         $tope = $cfg['afp_tope_quincenal'] ?? 3814.59;
         $pct  = ($cfg['afp_patronal_porcentaje'] ?? 8.75) / 100;
-        return $this->cc(min($salario, $tope) * $pct);
+        return $this->rd(min($salario, $tope) * $pct);
     }
 
     /**
@@ -154,7 +165,7 @@ class PlanillaCalculatorService
     public function calcularIPSFAEmpleado(float $salario): float
     {
         $pct = ($this->getConfig()['ipsfa_empleado_porcentaje'] ?? 6.0) / 100;
-        return $this->cc($salario * $pct);
+        return $this->rd($salario * $pct);
     }
 
     /**
@@ -163,7 +174,7 @@ class PlanillaCalculatorService
     public function calcularIPSFAPatronal(float $salario): float
     {
         $pct = ($this->getConfig()['ipsfa_patronal_porcentaje'] ?? 6.0) / 100;
-        return $this->cc($salario * $pct);
+        return $this->rd($salario * $pct);
     }
 
     /**
@@ -174,8 +185,8 @@ class PlanillaCalculatorService
         $cfg  = $this->getConfig();
         $tope = $cfg['isss_tope_quincenal'] ?? 500.00;
         $pct  = ($cfg['isss_empleado_porcentaje'] ?? 3.00) / 100;
-        $calc = $this->cc(min($salario, $tope) * $pct);
-        return $this->cc(min($calc, self::ISSS_MAX_EMP));
+        $calc = $this->rd(min($salario, $tope) * $pct);
+        return min($calc, self::ISSS_MAX_EMP);
     }
 
     /**
@@ -186,7 +197,7 @@ class PlanillaCalculatorService
         $cfg  = $this->getConfig();
         $tope = $cfg['isss_tope_quincenal'] ?? 500.00;
         $pct  = ($cfg['isss_patronal_porcentaje'] ?? 7.50) / 100;
-        return $this->cc(min($salario, $tope) * $pct);
+        return $this->rd(min($salario, $tope) * $pct);
     }
 
     /**
@@ -196,8 +207,8 @@ class PlanillaCalculatorService
     {
         $cfg  = $this->getConfig();
         $pct  = ($cfg['insaforp_patronal_porcentaje'] ?? 1.00) / 100;
-        $calc = $this->cc($salario * $pct);
-        return $this->cc(min($calc, self::INCAF_MAX_PAT));
+        $calc = $this->rd($salario * $pct);
+        return min($calc, self::INCAF_MAX_PAT);
     }
 
     /**
