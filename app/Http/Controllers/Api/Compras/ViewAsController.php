@@ -74,7 +74,11 @@ class ViewAsController extends Controller
                 ]);
         }
 
-        $sucursalNombre    = $user->sucursal_id ? Sucursal::find($user->sucursal_id)?->nombre : null;
+        // Fallback: si users.sucursal_id es null, usar sucursal del empleado (igual que auth/me)
+        $empRow            = DB::table('empleados')->where('user_id', $user->id)
+                               ->select('sucursal_id')->first();
+        $sucursalIdEfectivo = $user->sucursal_id ?? $empRow?->sucursal_id;
+        $sucursalNombre    = $sucursalIdEfectivo ? Sucursal::find($sucursalIdEfectivo)?->nombre : null;
         $todasIds          = $user->todasSucursalesIds();
         $todasSucursales   = Sucursal::whereIn('id', $todasIds)->orderBy('nombre')->get()
             ->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre]);
@@ -94,7 +98,7 @@ class ViewAsController extends Controller
                 'name'                 => $user->name,
                 'email'                => $user->email,
                 'activo'               => $user->activo,
-                'sucursal_id'          => $user->sucursal_id,
+                'sucursal_id'          => $sucursalIdEfectivo,
                 'sucursal'             => $sucursalNombre,
                 'sucursales_ids'       => $todasIds,
                 'sucursales'           => $todasSucursales,
