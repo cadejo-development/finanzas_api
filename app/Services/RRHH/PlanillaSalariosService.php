@@ -276,13 +276,15 @@ class PlanillaSalariosService
         // Si no devengó salario: no aplicar órdenes de descuento ese período
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
         $usaIpsfa   = isset($ctx['ipsfaSet'][$eid]);
+        $sinPension = isset($ctx['sinPensionSet'][$eid]);
         $resultado = $this->calc->calcularPlanillaEmpleado(
             $salBase, (float) $diasLab, $diasQuincena,
             $ordenesEmp,
             $ctx['bonificacionesMap'][$eid] ?? [],
             $esPensionado,
             $extrasGravados,
-            $usaIpsfa
+            $usaIpsfa,
+            $sinPension
         );
 
         // Poblar campos de extras para display/auditoría
@@ -387,6 +389,7 @@ class PlanillaSalariosService
             'ordenesMap'        => $this->getOrdenesActivasMap($empIds, $fechaInicio->toDateString(), $quincena),
             'bonificacionesMap' => $this->getBonificacionesMap($empIds, $fechaInicio, $fechaFin),
             'ipsfaSet'          => $this->getIpsfaEmpleadosSet($empIds),
+            'sinPensionSet'     => $this->getSinPensionEmpleadosSet($empIds),
         ];
     }
 
@@ -401,6 +404,23 @@ class PlanillaSalariosService
             ->whereIn('empleado_id', $empIds)
             ->where('tipo', 'afp')
             ->whereRaw("UPPER(entidad_emisora) LIKE '%IPSFA%'")
+            ->pluck('empleado_id')
+            ->toArray();
+        return array_flip($rows);
+    }
+
+    /**
+     * Retorna un set (array_flip'd) de emp_ids marcados como SIN_PENSION.
+     * Empleados que no descuentan AFP ni IPSFA (p.ej. pensionados IPSFA que ya no cotizan).
+     */
+    private function getSinPensionEmpleadosSet(array $empIds): array
+    {
+        if (empty($empIds)) return [];
+        $rows = DB::connection('rrhh')
+            ->table('expediente_documentos')
+            ->whereIn('empleado_id', $empIds)
+            ->where('tipo', 'afp')
+            ->where('entidad_emisora', 'SIN_PENSION')
             ->pluck('empleado_id')
             ->toArray();
         return array_flip($rows);

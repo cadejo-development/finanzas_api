@@ -251,7 +251,8 @@ class PlanillaCalculatorService
         array $bonificaciones = [],
         bool  $esPensionado = false,
         float $extrasGravados = 0.0,
-        bool  $usaIpsfa = false
+        bool  $usaIpsfa = false,
+        bool  $sinPension = false
     ): array {
         // Quincenal = mensual / 2 (estándar 30 días/mes)
         $salarioBase = $this->cc($salarioMensual / 2);
@@ -280,9 +281,13 @@ class PlanillaCalculatorService
         $totalGravado = $this->cc($salarioProp + $totalBonif + $extrasGravados);
 
         // Deducciones empleado sobre base gravable total — pensionados exentos de ISSS (Art. 7 Ley ISSS)
-        $afpEmp  = $usaIpsfa
-            ? $this->calcularIPSFAEmpleado($totalGravado)
-            : $this->calcularAFPEmpleado($totalGravado);
+        if ($sinPension) {
+            $afpEmp = 0.0;
+        } elseif ($usaIpsfa) {
+            $afpEmp = $this->calcularIPSFAEmpleado($totalGravado);
+        } else {
+            $afpEmp = $this->calcularAFPEmpleado($totalGravado);
+        }
         $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado);
 
         // Renta = sobre (total gravado − AFP − ISSS) — Art. 29 Ley ISR El Salvador
@@ -311,9 +316,13 @@ class PlanillaCalculatorService
         $salarioNeto = $this->cc($totalGravado - $totalDescEmp);
 
         // Cargas patronales sobre la misma base gravable — pensionados exentos de ISSS patronal
-        $afpPat      = $usaIpsfa
-            ? $this->calcularIPSFAPatronal($totalGravado)
-            : $this->calcularAFPPatronal($totalGravado);
+        if ($sinPension) {
+            $afpPat = 0.0;
+        } elseif ($usaIpsfa) {
+            $afpPat = $this->calcularIPSFAPatronal($totalGravado);
+        } else {
+            $afpPat = $this->calcularAFPPatronal($totalGravado);
+        }
         $isssPat     = $esPensionado ? 0.0 : $this->calcularISSSPatronal($totalGravado);
         $insaforpPat = $this->calcularINCAF($totalGravado);
         $totalPat    = $this->cc($afpPat + $isssPat + $insaforpPat);
