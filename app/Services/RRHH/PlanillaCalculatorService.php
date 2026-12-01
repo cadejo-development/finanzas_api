@@ -296,7 +296,12 @@ class PlanillaCalculatorService
         $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado);
 
         // Renta = sobre (total gravado − AFP − ISSS) — Art. 29 Ley ISR El Salvador
-        $baseRenta = $this->cc($totalGravado - $afpEmp - $isssEmp);
+        // No aplicar cc() aquí: la resta de valores 2dp puede quedar ligeramente arriba
+        // del decimal exacto en IEEE 754 (ej. 258.60000001) y cc() la redondearía
+        // de vuelta a 258.60 como float ≈ 258.5999, perdiendo el bit que necesita
+        // la tabla de renta para redondear correctamente el tramo. Excel no aplica
+        // ROUND intermedio a esta diferencia, así que tampoco nosotros.
+        $baseRenta = $totalGravado - $afpEmp - $isssEmp;
         $renta     = $this->calcularRenta($baseRenta);
 
         // Órdenes de descuento
