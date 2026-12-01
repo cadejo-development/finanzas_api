@@ -10,5 +10,9 @@ class MermaEntrada extends Model
     protected $table      = 'merma_entradas';
     public    $timestamps = false;
 
-    protected $fillable = ['inventario_id', 'cerveza_id', 'tamanio', 'cantidad', 'hora_ingreso'];
+    protected $fillable = ['inventario_id', 'cerveza_id', 'tamanio', 'cantidad', 'hora_ingreso',
+                           'usuario_id', 'usuario_nombre', 'created_at'];
+
+    const CREATED_AT = 'created_at';
+    const UPDATED_AT = null;
 }

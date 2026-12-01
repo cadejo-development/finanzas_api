@@ -468,7 +468,18 @@ class MermaBarrilController extends Controller
             'hora_ingreso'=> 'nullable|date_format:H:i',
         ]);
 
-        $entrada = MermaEntrada::create(['inventario_id' => $invId] + $data);
+        $entrada = MermaEntrada::create([
+            'inventario_id'  => $invId,
+            'usuario_id'     => auth()->id(),
+            'usuario_nombre' => $request->user()?->name,
+            'created_at'     => now(),
+        ] + $data);
+
+        $inv = MermaInventario::find($invId);
+        $this->log($invId, auth()->id(), $request->user()?->name, $inv?->sucursal_id, null,
+                   "Entrada registrada — {$data['cantidad']} barril(es) ".($data['tamanio']==='p'?'pequeño':'grande'),
+                   null, null, null);
+
         return response()->json($entrada, 201);
     }
 
