@@ -108,10 +108,10 @@ class PlanillaCalculatorService
 
     // ─── Cálculos por empleado ───────────────────────────────────────────────
 
-    /** Truncar al centavo (floor en 2 decimales, igual que Excel RRHH). */
+    /** Redondear al centavo más cercano (igual que Excel RRHH). */
     private function cc(float $value): float
     {
-        return floor($value * 100) / 100;
+        return round($value, 2);
     }
 
     /**
