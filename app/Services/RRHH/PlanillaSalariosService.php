@@ -275,12 +275,14 @@ class PlanillaSalariosService
 
         // Si no devengó salario: no aplicar órdenes de descuento ese período
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
+        $usaIpsfa   = isset($ctx['ipsfaSet'][$eid]);
         $resultado = $this->calc->calcularPlanillaEmpleado(
             $salBase, (float) $diasLab, $diasQuincena,
             $ordenesEmp,
             $ctx['bonificacionesMap'][$eid] ?? [],
             $esPensionado,
-            $extrasGravados
+            $extrasGravados,
+            $usaIpsfa
         );
 
         // Poblar campos de extras para display/auditoría
@@ -384,7 +386,24 @@ class PlanillaSalariosService
             'nocturnidadesMap'  => $this->getNocturnidadesMap($empIds, $anio, $mes, $quincena),
             'ordenesMap'        => $this->getOrdenesActivasMap($empIds, $fechaInicio->toDateString(), $quincena),
             'bonificacionesMap' => $this->getBonificacionesMap($empIds, $fechaInicio, $fechaFin),
+            'ipsfaSet'          => $this->getIpsfaEmpleadosSet($empIds),
         ];
+    }
+
+    /**
+     * Retorna un set (array_flip'd) de emp_ids que tienen AFP registrada como IPSFA.
+     */
+    private function getIpsfaEmpleadosSet(array $empIds): array
+    {
+        if (empty($empIds)) return [];
+        $rows = DB::connection('rrhh')
+            ->table('expediente_documentos')
+            ->whereIn('empleado_id', $empIds)
+            ->where('tipo', 'afp')
+            ->whereRaw("UPPER(entidad_emisora) LIKE '%IPSFA%'")
+            ->pluck('empleado_id')
+            ->toArray();
+        return array_flip($rows);
     }
 
     // ─── Resolución de empleados elegibles ────────────────────────────────────

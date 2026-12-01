@@ -250,7 +250,8 @@ class PlanillaCalculatorService
         array $ordenes = [],
         array $bonificaciones = [],
         bool  $esPensionado = false,
-        float $extrasGravados = 0.0
+        float $extrasGravados = 0.0,
+        bool  $usaIpsfa = false
     ): array {
         // Quincenal = mensual / 2 (estándar 30 días/mes)
         $salarioBase = $this->cc($salarioMensual / 2);
@@ -279,7 +280,9 @@ class PlanillaCalculatorService
         $totalGravado = $this->cc($salarioProp + $totalBonif + $extrasGravados);
 
         // Deducciones empleado sobre base gravable total — pensionados exentos de ISSS (Art. 7 Ley ISSS)
-        $afpEmp  = $this->calcularAFPEmpleado($totalGravado);
+        $afpEmp  = $usaIpsfa
+            ? $this->calcularIPSFAEmpleado($totalGravado)
+            : $this->calcularAFPEmpleado($totalGravado);
         $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado);
 
         // Renta = sobre (total gravado − AFP − ISSS) — Art. 29 Ley ISR El Salvador
@@ -308,7 +311,9 @@ class PlanillaCalculatorService
         $salarioNeto = $this->cc($totalGravado - $totalDescEmp);
 
         // Cargas patronales sobre la misma base gravable — pensionados exentos de ISSS patronal
-        $afpPat      = $this->calcularAFPPatronal($totalGravado);
+        $afpPat      = $usaIpsfa
+            ? $this->calcularIPSFAPatronal($totalGravado)
+            : $this->calcularAFPPatronal($totalGravado);
         $isssPat     = $esPensionado ? 0.0 : $this->calcularISSSPatronal($totalGravado);
         $insaforpPat = $this->calcularINCAF($totalGravado);
         $totalPat    = $this->cc($afpPat + $isssPat + $insaforpPat);
