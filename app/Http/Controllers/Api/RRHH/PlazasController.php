@@ -270,56 +270,100 @@ class PlazasController extends Controller
 
     public function stats()
     {
-        // Comparación por headcount (dept + cargo_id) para ambos lados:
-        // vacante = plazas > empleados, exceso = empleados > plazas, en el mismo dept+cargo.
-        // Esto hace imposible que el mismo cargo muestre vacante y exceso simultáneamente.
+        // Ambas métricas usan plaza_id como fuente de verdad (igual que el admin de Puestos y Plazas).
+        // Vacante  = plaza activa sin empleado vinculado vía plaza_id.
+        // Exceso   = empleado activo cuyo plaza_id apunta a una plaza de distinto departamento
+        //            o no tiene plaza_id (persona sin asiento autorizado en su dept).
+        // Así el widget siempre coincide con lo que muestra la pantalla de administración.
         $rows = DB::connection('pgsql')->select("
             WITH
-            plz AS (
-                SELECT departamento_id, cargo_id, COUNT(*)::int AS n
-                FROM plazas WHERE activo = true
-                GROUP BY departamento_id, cargo_id
-            ),
-            emp AS (
-                SELECT departamento_id, cargo_id, COUNT(*)::int AS n
-                FROM empleados WHERE activo = true AND departamento_id IS NOT NULL
-                GROUP BY departamento_id, cargo_id
-            ),
-            combined AS (
+            -- (1) Plazas: occupied vs vacant via plaza_id link
+            plazas_estado AS (
                 SELECT
-                    COALESCE(plz.departamento_id, emp.departamento_id) AS dpto_id,
-                    COALESCE(plz.cargo_id,        emp.cargo_id)        AS cargo_id,
-                    COALESCE(plz.n, 0)                                 AS n_plz,
-                    COALESCE(emp.n, 0)                                 AS n_emp,
-                    LEAST(COALESCE(plz.n,0), COALESCE(emp.n,0))       AS ocupadas,
-                    GREATEST(0, COALESCE(plz.n,0) - COALESCE(emp.n,0)) AS vacantes,
-                    GREATEST(0, COALESCE(emp.n,0) - COALESCE(plz.n,0)) AS exceso
-                FROM plz
-                FULL OUTER JOIN emp
-                  ON emp.departamento_id = plz.departamento_id
-                 AND emp.cargo_id        = plz.cargo_id
+                    p.departamento_id                              AS dpto_id,
+                    cg.nombre                                      AS cargo,
+                    (e.id IS NOT NULL)                             AS ocupada
+                FROM plazas p
+                JOIN  cargos       cg ON cg.id = p.cargo_id
+                LEFT JOIN empleados e
+                       ON e.plaza_id = p.id AND e.activo = true
+                WHERE p.activo = true
+            ),
+            -- Totals per dept from plazas
+            plz_totals AS (
+                SELECT dpto_id,
+                       COUNT(*)::int                        AS total,
+                       COUNT(*) FILTER (WHERE ocupada)::int AS ocupadas,
+                       COUNT(*) FILTER (WHERE NOT ocupada)::int AS vacantes
+                FROM plazas_estado GROUP BY dpto_id
+            ),
+            -- Vacant cargo breakdown per dept
+            vacantes_cargo AS (
+                SELECT dpto_id, cargo, COUNT(*)::int AS cantidad
+                FROM plazas_estado WHERE NOT ocupada
+                GROUP BY dpto_id, cargo
+            ),
+            vacantes_agg AS (
+                SELECT dpto_id,
+                       json_agg(json_build_object('cargo', cargo, 'cantidad', cantidad)
+                                ORDER BY cantidad DESC) AS cargos_vacantes_json
+                FROM vacantes_cargo GROUP BY dpto_id
+            ),
+            -- (2) Exceso: employees with no valid plaza in their own dept
+            exceso_emp AS (
+                SELECT e.departamento_id AS dpto_id, cg.nombre AS cargo
+                FROM empleados e
+                JOIN cargos cg ON cg.id = e.cargo_id
+                WHERE e.activo = true
+                  AND e.departamento_id IS NOT NULL
+                  AND (
+                      e.plaza_id IS NULL
+                      OR NOT EXISTS (
+                          SELECT 1 FROM plazas p
+                          WHERE p.id = e.plaza_id
+                            AND p.activo = true
+                            AND p.departamento_id = e.departamento_id
+                      )
+                  )
+            ),
+            exceso_cargo AS (
+                SELECT dpto_id, cargo, COUNT(*)::int AS cantidad
+                FROM exceso_emp GROUP BY dpto_id, cargo
+            ),
+            exceso_agg AS (
+                SELECT dpto_id,
+                       SUM(cantidad)::int AS exceso,
+                       json_agg(json_build_object('cargo', cargo, 'cantidad', cantidad)
+                                ORDER BY cantidad DESC) AS cargos_exceso_json
+                FROM exceso_cargo GROUP BY dpto_id
             )
+            -- Merge everything
             SELECT
-                c.dpto_id,
+                pt.dpto_id,
                 COALESCE(d.nombre, 'Sin departamento') AS departamento,
                 CASE WHEN d.nombre ILIKE 'RESTAURANTE%' THEN 'operaciones' ELSE 'administrativo' END AS tipo,
-                SUM(c.n_plz)::int    AS total,
-                SUM(c.ocupadas)::int AS ocupadas,
-                SUM(c.vacantes)::int AS vacantes,
-                SUM(c.exceso)::int   AS exceso,
-                json_agg(
-                    json_build_object('cargo', cg.nombre, 'cantidad', c.vacantes)
-                    ORDER BY c.vacantes DESC
-                ) FILTER (WHERE c.vacantes > 0) AS cargos_vacantes_json,
-                json_agg(
-                    json_build_object('cargo', cg.nombre, 'cantidad', c.exceso)
-                    ORDER BY c.exceso DESC
-                ) FILTER (WHERE c.exceso > 0)   AS cargos_exceso_json
-            FROM combined c
-            JOIN  cargos       cg ON cg.id = c.cargo_id
-            LEFT JOIN departamentos d  ON d.id  = c.dpto_id
-            GROUP BY c.dpto_id, d.nombre
-            ORDER BY d.nombre
+                pt.total, pt.ocupadas, pt.vacantes,
+                COALESCE(ea.exceso, 0)                          AS exceso,
+                COALESCE(va.cargos_vacantes_json::text, '[]')   AS cargos_vacantes_json,
+                COALESCE(ea.cargos_exceso_json::text,  '[]')    AS cargos_exceso_json
+            FROM plz_totals pt
+            LEFT JOIN departamentos d  ON d.id  = pt.dpto_id
+            LEFT JOIN vacantes_agg va  ON va.dpto_id = pt.dpto_id
+            LEFT JOIN exceso_agg   ea  ON ea.dpto_id = pt.dpto_id
+            -- Departamentos con solo exceso (sin plazas propias)
+            UNION ALL
+            SELECT
+                ea.dpto_id,
+                COALESCE(d.nombre, 'Sin departamento') AS departamento,
+                CASE WHEN d.nombre ILIKE 'RESTAURANTE%' THEN 'operaciones' ELSE 'administrativo' END AS tipo,
+                0 AS total, 0 AS ocupadas, 0 AS vacantes,
+                ea.exceso,
+                '[]' AS cargos_vacantes_json,
+                ea.cargos_exceso_json::text
+            FROM exceso_agg ea
+            LEFT JOIN departamentos d ON d.id = ea.dpto_id
+            WHERE ea.dpto_id NOT IN (SELECT dpto_id FROM plz_totals)
+            ORDER BY departamento
         ");
 
         $porDpto = collect($rows)->map(fn($r) => [
