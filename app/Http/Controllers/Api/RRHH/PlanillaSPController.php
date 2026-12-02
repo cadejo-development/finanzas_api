@@ -157,6 +157,16 @@ class PlanillaSPController extends RRHHBaseController
                 ->table('periodos_prueba')
                 ->whereIn('empleado_id', $empIds)
                 ->pluck('fecha_fin_estimada', 'empleado_id');
+
+            // Desvinculaciones aprobadas en o antes del fin de quincena (capean finEfectiva)
+            $desvinculacionMap = DB::connection('rrhh')
+                ->table('desvinculaciones')
+                ->whereIn('empleado_id', $empIds)
+                ->where('estado', 'aprobado')
+                ->where('fecha_efectiva', '<=', $fechaFinQ)
+                ->orderBy('fecha_efectiva')
+                ->pluck('fecha_efectiva', 'empleado_id');
+
             $empleados = DB::connection('pgsql')
                 ->table('empleados')
                 ->whereIn('id', $empIds)
@@ -247,6 +257,15 @@ class PlanillaSPController extends RRHHBaseController
                         ? Carbon::parse($fechaFinPruebaMap[$ing->empleado_id])
                         : $finQ;
                     $finEfectiva     = $fechaFinPrueba->lt($finQ) ? $fechaFinPrueba : $finQ;
+
+                    // Capear por desvinculación si el empleado fue desvinculado en el período
+                    if (isset($desvinculacionMap[$ing->empleado_id])) {
+                        $fechaDesv = Carbon::parse($desvinculacionMap[$ing->empleado_id]);
+                        if ($fechaDesv->lt($finEfectiva)) {
+                            $finEfectiva = $fechaDesv->copy();
+                        }
+                    }
+
                     $diasPeriodo     = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
 
                     // Descontar permisos e incapacidades
@@ -522,12 +541,32 @@ class PlanillaSPController extends RRHHBaseController
                     ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'c.nombre as cargo_nombre')
                     ->get();
 
+                // Desvinculaciones mid-período para honorarios regulares (proration)
+                $empIdsHon = $empleadosHon->pluck('id')->all();
+                $desvinculacionMapHon = $empIdsHon ? DB::connection('rrhh')
+                    ->table('desvinculaciones')
+                    ->whereIn('empleado_id', $empIdsHon)
+                    ->where('estado', 'aprobado')
+                    ->where('fecha_efectiva', '>=', $fechaInicioQ)
+                    ->where('fecha_efectiva', '<=', $fechaFinQ)
+                    ->orderBy('fecha_efectiva')
+                    ->pluck('fecha_efectiva', 'empleado_id') : collect();
+
                 foreach ($empleadosHon as $emp) {
-                    $nombre    = trim($emp->apellidos . ', ' . $emp->nombres);
-                    $monto     = round((float) $emp->salario_base, 2);
+                    $nombre   = trim($emp->apellidos . ', ' . $emp->nombres);
+                    $descServ = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
+
+                    if (isset($desvinculacionMapHon[$emp->id])) {
+                        $fechaDesv      = Carbon::parse($desvinculacionMapHon[$emp->id]);
+                        $diasTrabajados = max(0, $inicioQ->diffInDays($fechaDesv) + 1);
+                        $descServ      .= " — {$diasTrabajados} días (hasta " . $fechaDesv->format('d/m') . ')';
+                        $monto          = round((float) $emp->salario_base / 30 * $diasTrabajados, 2);
+                    } else {
+                        $monto = round((float) $emp->salario_base, 2);
+                    }
+
                     $retencion = round($monto * self::RETENCION_ISR_PCT, 2);
                     $liquido   = round($monto - $retencion, 2);
-                    $descServ  = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
 
                     PlanillaSPLinea::create([
                         'planilla_sp_id'       => $id,
@@ -578,6 +617,15 @@ class PlanillaSPController extends RRHHBaseController
                         ->table('periodos_prueba')
                         ->whereIn('empleado_id', $empIdsIng)
                         ->pluck('fecha_fin_estimada', 'empleado_id');
+
+                    // Desvinculaciones aprobadas en o antes del fin de quincena (capean finEfectiva)
+                    $desvinculacionMapIng = DB::connection('rrhh')
+                        ->table('desvinculaciones')
+                        ->whereIn('empleado_id', $empIdsIng)
+                        ->where('estado', 'aprobado')
+                        ->where('fecha_efectiva', '<=', $fechaFinQ)
+                        ->orderBy('fecha_efectiva')
+                        ->pluck('fecha_efectiva', 'empleado_id');
 
                     $empleadosIng = DB::connection('pgsql')
                         ->table('empleados')
@@ -636,6 +684,15 @@ class PlanillaSPController extends RRHHBaseController
                             ? Carbon::parse($fechaFinPruebaMap[$ing->empleado_id])
                             : $finQ;
                         $finEfectiva    = $fechaFinPrueba->lt($finQ) ? $fechaFinPrueba : $finQ;
+
+                        // Capear por desvinculación si el empleado fue desvinculado en el período
+                        if (isset($desvinculacionMapIng[$ing->empleado_id])) {
+                            $fechaDesv = Carbon::parse($desvinculacionMapIng[$ing->empleado_id]);
+                            if ($fechaDesv->lt($finEfectiva)) {
+                                $finEfectiva = $fechaDesv->copy();
+                            }
+                        }
+
                         $diasPeriodo    = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
 
                         $diasPermiso     = min($diasPermisoMap[$ing->empleado_id] ?? 0, $diasPeriodo);
