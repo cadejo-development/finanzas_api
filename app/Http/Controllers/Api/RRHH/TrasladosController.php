@@ -342,55 +342,68 @@ class TrasladosController extends RRHHBaseController
         }
 
         // ── Plazas ──────────────────────────────────────────────────────────
-        if ($traslado->cargo_destino_id) {
-            $empleado = $pgsql->table('empleados')
-                ->where('id', $traslado->empleado_id)
-                ->first();
+        $empleado = $pgsql->table('empleados')
+            ->where('id', $traslado->empleado_id)
+            ->first();
 
-            $motivo = $esCambioDePlaza ? 'cambio_de_plaza' : 'traslado';
+        $motivo = $esCambioDePlaza ? 'cambio_de_plaza' : 'traslado';
 
-            // Cerrar historial de plaza origen
-            if ($empleado?->plaza_id) {
-                $pgsql->table('plaza_historial')
-                    ->where('plaza_id', $empleado->plaza_id)
-                    ->where('empleado_id', $traslado->empleado_id)
-                    ->whereNull('fecha_fin')
-                    ->update([
-                        'fecha_fin'     => $traslado->fecha_efectiva,
-                        'motivo_salida' => $motivo,
-                        'updated_at'    => now(),
-                    ]);
-            }
-
-            // Buscar plaza vacante con cargo destino en la sucursal destino
-            $q = $pgsql->table('plazas as p')
-                ->join('departamentos as d', 'd.id', '=', 'p.departamento_id')
-                ->leftJoin('empleados as e', fn($j) =>
-                    $j->on('e.plaza_id', '=', 'p.id')->where('e.activo', true))
-                ->where('p.cargo_id', $traslado->cargo_destino_id)
-                ->where('p.activo', true)
-                ->whereNull('e.id');
-
-            if ($traslado->departamento_destino_id) {
-                $q->where('p.departamento_id', $traslado->departamento_destino_id);
-            } else {
-                $q->where('d.sucursal_id', $traslado->sucursal_destino_id);
-            }
-
-            $plazaDestino = $q->orderBy('p.id')->select('p.id')->first();
-
-            if ($plazaDestino) {
-                $updates['plaza_id'] = $plazaDestino->id;
-
-                $pgsql->table('plaza_historial')->insert([
-                    'plaza_id'       => $plazaDestino->id,
-                    'empleado_id'    => $traslado->empleado_id,
-                    'motivo_entrada' => $motivo,
-                    'fecha_inicio'   => $traslado->fecha_efectiva,
-                    'aud_usuario'    => $traslado->aud_usuario ?? 'sistema',
-                    'created_at'     => now(),
-                    'updated_at'     => now(),
+        // Cerrar historial de plaza origen y liberar plaza si cambia de sucursal/dept
+        if ($empleado?->plaza_id) {
+            $pgsql->table('plaza_historial')
+                ->where('plaza_id', $empleado->plaza_id)
+                ->where('empleado_id', $traslado->empleado_id)
+                ->whereNull('fecha_fin')
+                ->update([
+                    'fecha_fin'     => $traslado->fecha_efectiva,
+                    'motivo_salida' => $motivo,
+                    'updated_at'    => now(),
                 ]);
+
+            // Si cambia de sucursal, liberar la plaza origen (no sigue ahí)
+            if (!$esCambioDePlaza) {
+                $updates['plaza_id'] = null;
+            }
+        }
+
+        // Buscar plaza vacante en destino: match por nombre de cargo
+        // (tolerante a cargo_id duplicados donde mismo nombre tiene distintos IDs)
+        if ($traslado->cargo_destino_id) {
+            $cargoNombre = $pgsql->table('cargos')
+                ->where('id', $traslado->cargo_destino_id)
+                ->value('nombre');
+
+            if ($cargoNombre) {
+                $q = $pgsql->table('plazas as p')
+                    ->join('departamentos as d', 'd.id', '=', 'p.departamento_id')
+                    ->join('cargos as cg', 'cg.id', '=', 'p.cargo_id')
+                    ->leftJoin('empleados as e', fn($j) =>
+                        $j->on('e.plaza_id', '=', 'p.id')->where('e.activo', true))
+                    ->where('cg.nombre', $cargoNombre)
+                    ->where('p.activo', true)
+                    ->whereNull('e.id');
+
+                if ($traslado->departamento_destino_id) {
+                    $q->where('p.departamento_id', $traslado->departamento_destino_id);
+                } else {
+                    $q->where('d.sucursal_id', $traslado->sucursal_destino_id);
+                }
+
+                $plazaDestino = $q->orderBy('p.id')->select('p.id')->first();
+
+                if ($plazaDestino) {
+                    $updates['plaza_id'] = $plazaDestino->id;
+
+                    $pgsql->table('plaza_historial')->insert([
+                        'plaza_id'       => $plazaDestino->id,
+                        'empleado_id'    => $traslado->empleado_id,
+                        'motivo_entrada' => $motivo,
+                        'fecha_inicio'   => $traslado->fecha_efectiva,
+                        'aud_usuario'    => $traslado->aud_usuario ?? 'sistema',
+                        'created_at'     => now(),
+                        'updated_at'     => now(),
+                    ]);
+                }
             }
         }
 

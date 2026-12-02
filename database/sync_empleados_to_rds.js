@@ -1216,6 +1216,68 @@ async function run() {
         await dbLog.error('reconciliar_ingresos_personal', e);
       }
 
+      // Reconciliar plazas: asignar plaza_id a empleados activos sin plaza válida.
+      // Match por nombre de cargo + departamento_id (tolerante a cargo_id duplicados).
+      try {
+        const { rows: sinPlaza } = await pg.query(`
+          SELECT e.id AS emp_id, e.departamento_id, e.fecha_ingreso, cg.nombre AS cargo_nombre
+          FROM empleados e
+          JOIN cargos cg ON cg.id = e.cargo_id
+          WHERE e.activo = true
+            AND e.departamento_id IS NOT NULL
+            AND (
+              e.plaza_id IS NULL
+              OR NOT EXISTS (
+                SELECT 1 FROM plazas p
+                WHERE p.id = e.plaza_id AND p.activo = true
+                  AND p.departamento_id = e.departamento_id
+              )
+            )
+        `);
+
+        if (sinPlaza.length === 0) {
+          log('Plazas: todos los empleados activos tienen plaza válida.');
+        } else {
+          let plazasAsignadas = 0;
+          for (const emp of sinPlaza) {
+            const { rows: candidatas } = await pg.query(`
+              SELECT p.id FROM plazas p
+              JOIN cargos cg ON cg.id = p.cargo_id
+              WHERE p.departamento_id = $1
+                AND cg.nombre = $2
+                AND p.activo = true
+                AND NOT EXISTS (
+                  SELECT 1 FROM empleados e2
+                  WHERE e2.plaza_id = p.id AND e2.activo = true
+                )
+              ORDER BY p.id LIMIT 1
+            `, [emp.departamento_id, emp.cargo_nombre]);
+
+            if (candidatas.length > 0 && !DRY_RUN) {
+              const plazaId = candidatas[0].id;
+              const fi = fmtDate(emp.fecha_ingreso);
+              await pg.query(
+                `UPDATE empleados SET plaza_id = $1, updated_at = NOW() WHERE id = $2`,
+                [plazaId, emp.emp_id]
+              );
+              await pg.query(`
+                INSERT INTO plaza_historial
+                  (plaza_id, empleado_id, motivo_entrada, fecha_inicio, aud_usuario, created_at, updated_at)
+                VALUES ($1, $2, 'asignacion_automatica', COALESCE($3::date, CURRENT_DATE), $4, NOW(), NOW())
+                ON CONFLICT DO NOTHING
+              `, [plazaId, emp.emp_id, fi, AUD]);
+              plazasAsignadas++;
+            } else if (candidatas.length > 0) {
+              plazasAsignadas++;
+            }
+          }
+          log(`Plazas: ${plazasAsignadas} asignadas / ${sinPlaza.length} sin plaza válida (${sinPlaza.length - plazasAsignadas} sin plaza disponible)`);
+        }
+      } catch (e) {
+        log(`AVISO: Error reconciliando plazas: ${e.message}`);
+        await dbLog.warning('reconciliar_plazas', e.message, {});
+      }
+
       const total   = await pg.query('SELECT COUNT(*) FROM empleados');
       const activos = await pg.query('SELECT COUNT(*) FROM empleados WHERE activo = true');
       log('\n==========================================');
