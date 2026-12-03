@@ -290,7 +290,8 @@ class PlanillaAguinaldoService
             PlanillaAguinaldoLinea::create($linea);
         }
 
-        // Recalcular líneas activas (respeta dias_override)
+        // Recalcular líneas activas: recalcula dias_calculado, tramo y montos
+        // Respeta dias_override si existe (pero actualiza el calculado de fondo)
         $lineasActivas = $planilla->lineas()->where('estado', 'activo')->get();
 
         $totalBruto = 0.0;
@@ -298,9 +299,22 @@ class PlanillaAguinaldoService
         $totalNeto  = 0.0;
 
         foreach ($lineasActivas as $linea) {
+            // Recalcular días desde las fechas almacenadas en la línea
+            $fechaIngreso  = Carbon::parse($linea->fecha_ingreso);
+            $fechaSalida   = $linea->fecha_desvinculacion ? Carbon::parse($linea->fecha_desvinculacion) : null;
+            $corteEfectivo = $fechaSalida && $fechaSalida->lt($fechaCorte) ? $fechaSalida : $fechaCorte;
+
+            $diasTrabajados  = $fechaIngreso->diffInDays($corteEfectivo) + 1;
+            $aniosAntiguedad = $this->cc($diasTrabajados / 365.0);
+            $tramo           = $this->determinarTramo($aniosAntiguedad);
+            $diasCalculado   = $tramo === 'proporcional'
+                ? $diasTrabajados / 365.0 * 15.0
+                : $this->diasSegunTramo($tramo, $aniosAntiguedad, $fechaIngreso, $corteEfectivo);
+
+            // Días efectivos: override del contador si existe, si no el recalculado
             $diasEfectivos = $linea->dias_override !== null
                 ? (float) $linea->dias_override
-                : (float) $linea->dias_calculado;
+                : $diasCalculado;
 
             $salario = (float) $linea->salario_base;
             $bruto   = $this->cc($diasEfectivos * ($salario / 30.0));
@@ -308,9 +322,12 @@ class PlanillaAguinaldoService
             $neto    = $this->cc($bruto - $isr);
 
             $linea->update([
-                'aguinaldo_bruto' => $bruto,
-                'isr_aguinaldo'   => $isr,
-                'aguinaldo_neto'  => $neto,
+                'anios_antiguedad' => $aniosAntiguedad,
+                'tramo'            => $tramo,
+                'dias_calculado'   => $diasCalculado,
+                'aguinaldo_bruto'  => $bruto,
+                'isr_aguinaldo'    => $isr,
+                'aguinaldo_neto'   => $neto,
             ]);
 
             $totalBruto += $bruto;
