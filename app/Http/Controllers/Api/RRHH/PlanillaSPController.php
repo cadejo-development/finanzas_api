@@ -1091,8 +1091,7 @@ class PlanillaSPController extends RRHHBaseController
     private function getFeriadasMapSP(array $empIds, Carbon $desde, Carbon $hasta): array
     {
         if (empty($empIds)) return [];
-        $fechasAsueto = DB::connection('rrhh')
-            ->table('asuetos')
+        $fechasAsueto = DB::table('asuetos')
             ->where('activo', true)
             ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
             ->pluck('fecha');
