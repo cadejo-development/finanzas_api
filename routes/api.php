@@ -824,6 +824,17 @@ Route::prefix('rrhh/planillas-sp')->middleware(['auth:sanctum', 'role:rrhh_admin
     Route::delete('{id}/lineas/{lineaId}',          [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'destroyLinea']);
 });
 
+// ─── RRHH Planilla Aguinaldo (solo rrhh_admin) ───────────────────────────────
+Route::prefix('rrhh/planillas-aguinaldo')->middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
+    Route::get('',                          [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'index']);
+    Route::post('generar',                  [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'generar']);
+    Route::get('{id}',                      [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'show']);
+    Route::post('{id}/recalcular',          [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'recalcular']);
+    Route::put('{id}/cerrar',               [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'cerrar']);
+    Route::get('{id}/exportar',             [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'exportar']);
+    Route::put('{id}/lineas/{lineaId}',     [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'updateLinea']);
+});
+
 // ─── RRHH Propinas (solo rrhh_admin) ─────────────────────────────────────────
 Route::prefix('rrhh/propinas')->middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
     // Mantenimiento

@@ -1,0 +1,281 @@
+<?php
+
+namespace App\Services\RRHH;
+
+use App\Models\RRHH\PlanillaAguinaldo;
+use App\Models\RRHH\PlanillaAguinaldoLinea;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+
+class PlanillaAguinaldoService
+{
+    // Tabla ISR anual El Salvador (Art. 37 Ley ISR)
+    private const TRAMOS_ISR_ANUAL = [
+        ['desde' => 0,         'hasta' => 4064.00,    'fija' => 0,      'pct' => 0,    'exceso' => 0],
+        ['desde' => 4064.01,   'hasta' => 9142.86,    'fija' => 0,      'pct' => 0.10, 'exceso' => 4064.00],
+        ['desde' => 9142.87,   'hasta' => 22857.14,   'fija' => 507.68, 'pct' => 0.20, 'exceso' => 9142.86],
+        ['desde' => 22857.15,  'hasta' => PHP_FLOAT_MAX, 'fija' => 3285.21, 'pct' => 0.30, 'exceso' => 22857.14],
+    ];
+
+    private function cc(float $v): float
+    {
+        return floor($v * 100 + 0.5) / 100;
+    }
+
+    private function getConfig(): array
+    {
+        $rows = DB::connection('rrhh')
+            ->table('planilla_config')
+            ->where('clave', 'like', 'aguinaldo_%')
+            ->get(['clave', 'valor']);
+
+        $cfg = [];
+        foreach ($rows as $row) {
+            $cfg[$row->clave] = (float) $row->valor;
+        }
+        return $cfg;
+    }
+
+    /** Calcular ISR sobre monto de aguinaldo usando tabla anual. */
+    public function calcularISR(float $bruto, float $exencion): float
+    {
+        $base = max(0.0, $bruto - $exencion);
+        if ($base <= 0) return 0.0;
+
+        foreach (self::TRAMOS_ISR_ANUAL as $t) {
+            if ($base >= $t['desde'] && $base <= $t['hasta']) {
+                return $this->cc($t['fija'] + ($base - $t['exceso']) * $t['pct']);
+            }
+        }
+        return 0.0;
+    }
+
+    /** Determinar tramo según años de antigüedad. */
+    public function determinarTramo(float $anios): string
+    {
+        if ($anios < 1)  return 'proporcional';
+        if ($anios < 3)  return '15dias';
+        if ($anios < 10) return '19dias';
+        return '21dias';
+    }
+
+    /** Días de aguinaldo según tramo. */
+    public function diasSegunTramo(string $tramo, float $anios, Carbon $fechaIngreso, Carbon $fechaCorte): float
+    {
+        return match($tramo) {
+            '15dias' => 15.0,
+            '19dias' => 19.0,
+            '21dias' => 21.0,
+            'proporcional' => $this->cc($anios * 15.0),
+            default  => 0.0,
+        };
+    }
+
+    /**
+     * Cargar todos los empleados que deben aparecer en la planilla:
+     * - Activos al momento del corte
+     * - Desvinculados durante el año (proporcional)
+     */
+    private function cargarEmpleados(int $anio, Carbon $fechaCorte): \Illuminate\Support\Collection
+    {
+        return DB::connection('pgsql')
+            ->table('empleados as e')
+            ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+            ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
+            ->leftJoin('departamentos as d', 'd.id', '=', 'e.departamento_id')
+            ->where(function ($q) use ($anio, $fechaCorte) {
+                // Activos al corte (o sin fecha de salida)
+                $q->whereNull('e.fecha_salida')
+                  ->orWhere('e.fecha_salida', '>', $fechaCorte->toDateString());
+            })
+            ->where('e.fecha_ingreso', '<=', $fechaCorte->toDateString())
+            ->where('e.activo', true)
+            ->select([
+                'e.id', 'e.nombres', 'e.apellidos', 'e.codigo',
+                'e.fecha_ingreso', 'e.fecha_salida',
+                'e.salario_base',
+                'e.tipo_planilla',
+                'c.nombre as cargo_nombre',
+                's.nombre as sucursal_nombre',
+                'd.nombre as departamento_nombre',
+            ])
+            ->orderBy('s.nombre')
+            ->orderBy('e.apellidos')
+            ->get();
+    }
+
+    /**
+     * Calcular línea de aguinaldo para un empleado.
+     */
+    public function calcularLinea(object $emp, Carbon $fechaCorte, float $exencionISR, bool $descuentaISSSAFP): array
+    {
+        $fechaIngreso = Carbon::parse($emp->fecha_ingreso);
+        $fechaSalida  = $emp->fecha_salida ? Carbon::parse($emp->fecha_salida) : null;
+
+        // Fecha efectiva de corte: la menor entre fecha_corte y fecha_salida
+        $corteEfectivo = $fechaSalida && $fechaSalida->lt($fechaCorte)
+            ? $fechaSalida
+            : $fechaCorte;
+
+        // Años de antigüedad (fracción)
+        $diasTrabajados = $fechaIngreso->diffInDays($corteEfectivo);
+        $aniosAntiguedad = $this->cc($diasTrabajados / 365.0);
+
+        $tramo        = $this->determinarTramo($aniosAntiguedad);
+        $diasCalculado = $this->diasSegunTramo($tramo, $aniosAntiguedad, $fechaIngreso, $fechaCorte);
+
+        $salarioBase    = (float) $emp->salario_base;
+        $bruto          = $this->cc($diasCalculado * ($salarioBase / 30.0));
+
+        // ISR
+        $isr = $this->calcularISR($bruto, $exencionISR);
+
+        // ISSS/AFP (posición mayoritaria: no aplican; pero si está configurado sí)
+        // Para aguinaldo NO calculamos ISSS/AFP — están en la config pero no afectan el neto
+        // La decisión final la toma el contador ajustando override por empleado si fuera necesario
+
+        $neto = $this->cc($bruto - $isr);
+
+        return [
+            'empleado_id'          => $emp->id,
+            'estado'               => 'activo',
+            'fecha_ingreso'        => $fechaIngreso->toDateString(),
+            'fecha_desvinculacion' => $fechaSalida?->toDateString(),
+            'anios_antiguedad'     => $aniosAntiguedad,
+            'tramo'                => $tramo,
+            'dias_calculado'       => $diasCalculado,
+            'dias_override'        => null,
+            'salario_base'         => $salarioBase,
+            'aguinaldo_bruto'      => $bruto,
+            'isr_aguinaldo'        => $isr,
+            'aguinaldo_neto'       => $neto,
+        ];
+    }
+
+    /**
+     * Generar planilla de aguinaldo para un año.
+     * Si ya existe en borrador, la recalcula.
+     */
+    public function generar(int $anio, ?string $fechaPago, int $userId): PlanillaAguinaldo
+    {
+        $cfg         = $this->getConfig();
+        $diaCorte    = (int) ($cfg['aguinaldo_fecha_corte_dia'] ?? 12);
+        $mesCorte    = (int) ($cfg['aguinaldo_fecha_corte_mes'] ?? 12);
+        $exencionISR = (float) ($cfg['aguinaldo_exencion_isr'] ?? 1500.00);
+        $descISSSAFP = (bool) ($cfg['aguinaldo_descuenta_isss_afp'] ?? false);
+
+        $fechaCorte = Carbon::create($anio, $mesCorte, $diaCorte)->startOfDay();
+
+        $planilla = PlanillaAguinaldo::firstOrCreate(
+            ['anio' => $anio],
+            [
+                'estado'             => 'borrador',
+                'fecha_corte'        => $fechaCorte->toDateString(),
+                'fecha_pago'         => $fechaPago,
+                'exencion_isr'       => $exencionISR,
+                'descuenta_isss_afp' => $descISSSAFP,
+                'creado_por'         => $userId,
+            ]
+        );
+
+        // Recalcular: actualizar config snapshot y regenerar líneas
+        $planilla->update([
+            'fecha_corte'        => $fechaCorte->toDateString(),
+            'fecha_pago'         => $fechaPago ?? $planilla->fecha_pago,
+            'exencion_isr'       => $exencionISR,
+            'descuenta_isss_afp' => $descISSSAFP,
+        ]);
+
+        // Eliminar líneas activas (no excluidas manualmente)
+        $planilla->lineas()->where('estado', 'activo')->delete();
+
+        $empleados = $this->cargarEmpleados($anio, $fechaCorte);
+
+        $totalBruto = 0.0;
+        $totalISR   = 0.0;
+        $totalNeto  = 0.0;
+        $count      = 0;
+
+        foreach ($empleados as $emp) {
+            // Saltar empleados sin salario
+            if (!$emp->salario_base || (float) $emp->salario_base <= 0) {
+                continue;
+            }
+
+            $linea = $this->calcularLinea($emp, $fechaCorte, $exencionISR, $descISSSAFP);
+            $linea['planilla_aguinaldo_id'] = $planilla->id;
+
+            PlanillaAguinaldoLinea::create($linea);
+
+            $totalBruto += $linea['aguinaldo_bruto'];
+            $totalISR   += $linea['isr_aguinaldo'];
+            $totalNeto  += $linea['aguinaldo_neto'];
+            $count++;
+        }
+
+        $planilla->update([
+            'total_bruto'     => $this->cc($totalBruto),
+            'total_isr'       => $this->cc($totalISR),
+            'total_neto'      => $this->cc($totalNeto),
+            'total_empleados' => $count,
+        ]);
+
+        return $planilla->fresh();
+    }
+
+    /**
+     * Recalcular planilla existente (mantiene overrides y exclusiones manuales).
+     */
+    public function recalcular(PlanillaAguinaldo $planilla): PlanillaAguinaldo
+    {
+        $cfg         = $this->getConfig();
+        $exencionISR = (float) ($cfg['aguinaldo_exencion_isr'] ?? 1500.00);
+        $descISSSAFP = (bool) ($cfg['aguinaldo_descuenta_isss_afp'] ?? false);
+
+        $fechaCorte  = Carbon::parse($planilla->fecha_corte);
+
+        // Actualizar config snapshot
+        $planilla->update([
+            'exencion_isr'       => $exencionISR,
+            'descuenta_isss_afp' => $descISSSAFP,
+        ]);
+
+        // Recalcular solo líneas activas (respeta overrides de días)
+        $lineasActivas = $planilla->lineas()->where('estado', 'activo')->get();
+
+        $totalBruto = 0.0;
+        $totalISR   = 0.0;
+        $totalNeto  = 0.0;
+
+        foreach ($lineasActivas as $linea) {
+            // Usar dias_override si existe, si no recalcular
+            $diasEfectivos = $linea->dias_override !== null
+                ? (float) $linea->dias_override
+                : (float) $linea->dias_calculado;
+
+            $salario = (float) $linea->salario_base;
+            $bruto   = $this->cc($diasEfectivos * ($salario / 30.0));
+            $isr     = $this->calcularISR($bruto, $exencionISR);
+            $neto    = $this->cc($bruto - $isr);
+
+            $linea->update([
+                'aguinaldo_bruto' => $bruto,
+                'isr_aguinaldo'   => $isr,
+                'aguinaldo_neto'  => $neto,
+            ]);
+
+            $totalBruto += $bruto;
+            $totalISR   += $isr;
+            $totalNeto  += $neto;
+        }
+
+        $planilla->update([
+            'total_bruto'     => $this->cc($totalBruto),
+            'total_isr'       => $this->cc($totalISR),
+            'total_neto'      => $this->cc($totalNeto),
+            'total_empleados' => $lineasActivas->count(),
+        ]);
+
+        return $planilla->fresh();
+    }
+}
