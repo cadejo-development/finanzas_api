@@ -17,6 +17,35 @@ class PlanillaSPController extends RRHHBaseController
     // Retención ISR fija para servicios profesionales (Art. 156 Ley ISR El Salvador)
     private const RETENCION_ISR_PCT = 0.10;
 
+    // Factores CT para horas extras sobre la tarifa horaria (salario/30/8)
+    // Ext diurnas: doble tiempo (CT Art. 169)
+    // Nocturnas: recargo 25% sobre tarifa ordinaria (CT Art. 161)
+    // Feriadas: pago adicional igual a la tarifa ordinaria (CT Art. 192)
+    private const FACTOR_EXT_DIURNA = 2.00;
+    private const FACTOR_NOCTURNAS  = 0.25;
+    private const FACTOR_FERIADAS   = 1.00;
+
+    /**
+     * Calcular los montos de una línea SP dado el honorario base y las horas extras.
+     * Devuelve array listo para create/update en planilla_sp_lineas.
+     */
+    private function calcularMontos(float $salarioBase, float $diasTrabajados, float $hrsExt, float $hrsNoc, float $hrsFer): array
+    {
+        $tarifa = $diasTrabajados > 0 ? $salarioBase / 30.0 : 0;
+        $tarifaHora = $salarioBase / 30.0 / 8.0;
+
+        $montoHonorario = round($tarifa * $diasTrabajados, 2);
+        $montoExt = round($tarifaHora * self::FACTOR_EXT_DIURNA * $hrsExt, 2);
+        $montoNoc = round($tarifaHora * self::FACTOR_NOCTURNAS  * $hrsNoc, 2);
+        $montoFer = round($tarifaHora * self::FACTOR_FERIADAS   * $hrsFer, 2);
+
+        $totalIngresos = round($montoHonorario + $montoExt + $montoNoc + $montoFer, 2);
+        $retencion     = round($totalIngresos * self::RETENCION_ISR_PCT, 2);
+        $liquido       = round($totalIngresos - $retencion, 2);
+
+        return compact('montoHonorario', 'montoExt', 'montoNoc', 'montoFer', 'totalIngresos', 'retencion', 'liquido');
+    }
+
     // ─── Listado ─────────────────────────────────────────────────────────────
 
     /**
@@ -273,9 +302,7 @@ class PlanillaSPController extends RRHHBaseController
                     $diasIncapacidad  = min($diasIncapacidadMap[$ing->empleado_id] ?? 0, $diasPeriodo - $diasPermiso);
                     $diasTrabajados   = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
 
-                    $monto     = round($salarioBase / 30 * $diasTrabajados, 2);
-                    $retencion = round($monto * self::RETENCION_ISR_PCT, 2);
-                    $liquido   = round($monto - $retencion, 2);
+                    $montos = $this->calcularMontos($salarioBase, $diasTrabajados, 0, 0, 0);
 
                     $nombre = $emp
                         ? trim($emp->nombres . ' ' . $emp->apellidos)
@@ -298,9 +325,17 @@ class PlanillaSPController extends RRHHBaseController
                         'dias_permiso'         => $diasPermiso,
                         'dias_incapacidad'     => $diasIncapacidad,
                         'dias_trabajados'      => $diasTrabajados,
-                        'monto_honorario'      => $monto,
-                        'retencion_isr'        => $retencion,
-                        'liquido'              => $liquido,
+                        'salario_base'         => $salarioBase,
+                        'monto_honorario'      => $montos['montoHonorario'],
+                        'hrs_ext_diurnas'      => 0,
+                        'hrs_nocturnas'        => 0,
+                        'hrs_feriadas'         => 0,
+                        'monto_hrs_ext'        => 0,
+                        'monto_hrs_noc'        => 0,
+                        'monto_hrs_fer'        => 0,
+                        'total_ingresos'       => $montos['totalIngresos'],
+                        'retencion_isr'        => $montos['retencion'],
+                        'liquido'              => $montos['liquido'],
                     ]);
                     $agregados++;
                 }
@@ -429,15 +464,53 @@ class PlanillaSPController extends RRHHBaseController
                 'nombre'              => 'sometimes|string|max:150',
                 'nit'                 => 'nullable|string|max:20',
                 'descripcion_servicio'=> 'nullable|string|max:200',
-                'monto_honorario'     => 'sometimes|numeric|min:0.01',
+                'monto_honorario'     => 'sometimes|numeric|min:0',
+                'dias_trabajados'     => 'nullable|integer|min:0',
+                'hrs_ext_diurnas'     => 'nullable|numeric|min:0',
+                'hrs_nocturnas'       => 'nullable|numeric|min:0',
+                'hrs_feriadas'        => 'nullable|numeric|min:0',
                 'notas'               => 'nullable|string',
             ]);
 
-            if (isset($validated['monto_honorario'])) {
-                $monto = round((float) $validated['monto_honorario'], 2);
-                $validated['monto_honorario'] = $monto;
-                $validated['retencion_isr']   = round($monto * self::RETENCION_ISR_PCT, 2);
-                $validated['liquido']         = round($monto - $validated['retencion_isr'], 2);
+            // Recalcular montos si cambia el honorario o algún tipo de horas
+            $recalcHoras = isset($validated['monto_honorario'])
+                || isset($validated['hrs_ext_diurnas'])
+                || isset($validated['hrs_nocturnas'])
+                || isset($validated['hrs_feriadas']);
+
+            if ($recalcHoras) {
+                $salarioBase = (float) ($linea->salario_base ?? 0);
+                $hrsExt = (float) ($validated['hrs_ext_diurnas'] ?? $linea->hrs_ext_diurnas ?? 0);
+                $hrsNoc = (float) ($validated['hrs_nocturnas']   ?? $linea->hrs_nocturnas   ?? 0);
+                $hrsFer = (float) ($validated['hrs_feriadas']    ?? $linea->hrs_feriadas    ?? 0);
+                $dias   = (int)   ($validated['dias_trabajados'] ?? $linea->dias_trabajados ?? 0);
+
+                // Si viene monto_honorario explícito, usarlo directamente sin recalcular base
+                if (isset($validated['monto_honorario'])) {
+                    $montoHon = round((float) $validated['monto_honorario'], 2);
+                    $tarifaHora = $salarioBase > 0 ? $salarioBase / 30.0 / 8.0 : 0;
+                    $montoExt = round($tarifaHora * self::FACTOR_EXT_DIURNA * $hrsExt, 2);
+                    $montoNoc = round($tarifaHora * self::FACTOR_NOCTURNAS  * $hrsNoc, 2);
+                    $montoFer = round($tarifaHora * self::FACTOR_FERIADAS   * $hrsFer, 2);
+                    $total    = round($montoHon + $montoExt + $montoNoc + $montoFer, 2);
+                } else {
+                    $montos   = $this->calcularMontos($salarioBase, $dias, $hrsExt, $hrsNoc, $hrsFer);
+                    $montoHon = $montos['montoHonorario'];
+                    $montoExt = $montos['montoExt'];
+                    $montoNoc = $montos['montoNoc'];
+                    $montoFer = $montos['montoFer'];
+                    $total    = $montos['totalIngresos'];
+                }
+                $validated['monto_honorario'] = $montoHon;
+                $validated['hrs_ext_diurnas'] = $hrsExt;
+                $validated['hrs_nocturnas']   = $hrsNoc;
+                $validated['hrs_feriadas']    = $hrsFer;
+                $validated['monto_hrs_ext']   = $montoExt;
+                $validated['monto_hrs_noc']   = $montoNoc;
+                $validated['monto_hrs_fer']   = $montoFer;
+                $validated['total_ingresos']  = $total;
+                $validated['retencion_isr']   = round($total * self::RETENCION_ISR_PCT, 2);
+                $validated['liquido']         = round($total - $validated['retencion_isr'], 2);
             }
 
             DB::connection('rrhh')->beginTransaction();
@@ -552,30 +625,54 @@ class PlanillaSPController extends RRHHBaseController
                     ->orderBy('fecha_efectiva')
                     ->pluck('fecha_efectiva', 'empleado_id') : collect();
 
+                // Horas extras aprobadas en la quincena (batch) para honorarios regulares
+                $horasExtrasMapHon = $empIdsHon ? DB::connection('rrhh')
+                    ->table('horas_extras_solicitudes')
+                    ->whereIn('empleado_id', $empIdsHon)
+                    ->where('estado', 'aprobada')
+                    ->where('quincena_pago_anio', (int) $planilla->anio)
+                    ->where('quincena_pago_mes',  (int) $planilla->mes)
+                    ->where('quincena_pago_num',  (int) $planilla->quincena)
+                    ->groupBy('empleado_id')
+                    ->selectRaw('empleado_id, SUM(horas) as total_horas')
+                    ->pluck('total_horas', 'empleado_id') : collect();
+
                 foreach ($empleadosHon as $emp) {
                     $nombre   = trim($emp->apellidos . ', ' . $emp->nombres);
                     $descServ = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
 
+                    // Días trabajados: quincena completa o hasta desvinculación
                     if (isset($desvinculacionMapHon[$emp->id])) {
                         $fechaDesv      = Carbon::parse($desvinculacionMapHon[$emp->id]);
                         $diasTrabajados = max(0, $inicioQ->diffInDays($fechaDesv) + 1);
                         $descServ      .= " — {$diasTrabajados} días (hasta " . $fechaDesv->format('d/m') . ')';
-                        $monto          = round((float) $emp->salario_base / 30 * $diasTrabajados, 2);
                     } else {
-                        $monto = round((float) $emp->salario_base, 2);
+                        $diasTrabajados = $diasQ;
                     }
 
-                    $retencion = round($monto * self::RETENCION_ISR_PCT, 2);
-                    $liquido   = round($monto - $retencion, 2);
+                    $hrsExt = (float) ($horasExtrasMapHon[$emp->id] ?? 0);
+                    $montos = $this->calcularMontos((float) $emp->salario_base, $diasTrabajados, $hrsExt, 0, 0);
 
                     PlanillaSPLinea::create([
                         'planilla_sp_id'       => $id,
                         'empleado_id'          => $emp->id,
                         'nombre'               => $nombre,
                         'descripcion_servicio' => $descServ,
-                        'monto_honorario'      => $monto,
-                        'retencion_isr'        => $retencion,
-                        'liquido'              => $liquido,
+                        'dias_periodo'         => $diasTrabajados,
+                        'dias_permiso'         => 0,
+                        'dias_incapacidad'     => 0,
+                        'dias_trabajados'      => $diasTrabajados,
+                        'salario_base'         => (float) $emp->salario_base,
+                        'monto_honorario'      => $montos['montoHonorario'],
+                        'hrs_ext_diurnas'      => $hrsExt,
+                        'hrs_nocturnas'        => 0,
+                        'hrs_feriadas'         => 0,
+                        'monto_hrs_ext'        => $montos['montoExt'],
+                        'monto_hrs_noc'        => 0,
+                        'monto_hrs_fer'        => 0,
+                        'total_ingresos'       => $montos['totalIngresos'],
+                        'retencion_isr'        => $montos['retencion'],
+                        'liquido'              => $montos['liquido'],
                     ]);
                     $agregadosHonorarios++;
                 }
@@ -674,6 +771,18 @@ class PlanillaSPController extends RRHHBaseController
                         $diasIncapacidadMap[$inc->empleado_id] = ($diasIncapacidadMap[$inc->empleado_id] ?? 0) + $dias;
                     }
 
+                    // Horas extras aprobadas para nuevo ingreso (batch)
+                    $horasExtrasMapIng = DB::connection('rrhh')
+                        ->table('horas_extras_solicitudes')
+                        ->whereIn('empleado_id', $empIdsIng)
+                        ->where('estado', 'aprobada')
+                        ->where('quincena_pago_anio', (int) $planilla->anio)
+                        ->where('quincena_pago_mes',  (int) $planilla->mes)
+                        ->where('quincena_pago_num',  (int) $planilla->quincena)
+                        ->groupBy('empleado_id')
+                        ->selectRaw('empleado_id, SUM(horas) as total_horas')
+                        ->pluck('total_horas', 'empleado_id');
+
                     foreach ($ingresos as $ing) {
                         $emp         = $empleadosIng[$ing->empleado_id] ?? null;
                         $salarioBase = $emp ? (float) $emp->salario_base : 0;
@@ -685,7 +794,6 @@ class PlanillaSPController extends RRHHBaseController
                             : $finQ;
                         $finEfectiva    = $fechaFinPrueba->lt($finQ) ? $fechaFinPrueba : $finQ;
 
-                        // Capear por desvinculación si el empleado fue desvinculado en el período
                         if (isset($desvinculacionMapIng[$ing->empleado_id])) {
                             $fechaDesv = Carbon::parse($desvinculacionMapIng[$ing->empleado_id]);
                             if ($fechaDesv->lt($finEfectiva)) {
@@ -694,14 +802,12 @@ class PlanillaSPController extends RRHHBaseController
                         }
 
                         $diasPeriodo    = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
-
                         $diasPermiso     = min($diasPermisoMap[$ing->empleado_id] ?? 0, $diasPeriodo);
                         $diasIncapacidad = min($diasIncapacidadMap[$ing->empleado_id] ?? 0, $diasPeriodo - $diasPermiso);
                         $diasTrabajados  = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
 
-                        $monto     = round($salarioBase / 30 * $diasTrabajados, 2);
-                        $retencion = round($monto * self::RETENCION_ISR_PCT, 2);
-                        $liquido   = round($monto - $retencion, 2);
+                        $hrsExt = (float) ($horasExtrasMapIng[$ing->empleado_id] ?? 0);
+                        $montos = $this->calcularMontos($salarioBase, $diasTrabajados, $hrsExt, 0, 0);
 
                         $nombre = $emp
                             ? trim($emp->nombres . ' ' . $emp->apellidos)
@@ -724,9 +830,17 @@ class PlanillaSPController extends RRHHBaseController
                             'dias_permiso'         => $diasPermiso,
                             'dias_incapacidad'     => $diasIncapacidad,
                             'dias_trabajados'      => $diasTrabajados,
-                            'monto_honorario'      => $monto,
-                            'retencion_isr'        => $retencion,
-                            'liquido'              => $liquido,
+                            'salario_base'         => $salarioBase,
+                            'monto_honorario'      => $montos['montoHonorario'],
+                            'hrs_ext_diurnas'      => $hrsExt,
+                            'hrs_nocturnas'        => 0,
+                            'hrs_feriadas'         => 0,
+                            'monto_hrs_ext'        => $montos['montoExt'],
+                            'monto_hrs_noc'        => 0,
+                            'monto_hrs_fer'        => 0,
+                            'total_ingresos'       => $montos['totalIngresos'],
+                            'retencion_isr'        => $montos['retencion'],
+                            'liquido'              => $montos['liquido'],
                         ]);
                         $agregadosIngreso++;
                     }
@@ -819,24 +933,73 @@ class PlanillaSPController extends RRHHBaseController
                 ]);
             }
 
+            // Días de la quincena
+            $inicioQH = Carbon::parse($fechaInicioQ);
+            $finQH    = Carbon::parse($fechaFinQ);
+            $diasQH   = $inicioQH->diffInDays($finQH) + 1;
+
+            $empIdsHon = $empleados->pluck('id')->all();
+
+            // Desvinculaciones mid-período
+            $desvinculacionMapH = $empIdsHon ? DB::connection('rrhh')
+                ->table('desvinculaciones')
+                ->whereIn('empleado_id', $empIdsHon)
+                ->where('estado', 'aprobado')
+                ->where('fecha_efectiva', '>=', $fechaInicioQ)
+                ->where('fecha_efectiva', '<=', $fechaFinQ)
+                ->orderBy('fecha_efectiva')
+                ->pluck('fecha_efectiva', 'empleado_id') : collect();
+
+            // Horas extras aprobadas para la quincena
+            $horasExtrasH = $empIdsHon && $planilla->quincena ? DB::connection('rrhh')
+                ->table('horas_extras_solicitudes')
+                ->whereIn('empleado_id', $empIdsHon)
+                ->where('estado', 'aprobada')
+                ->where('quincena_pago_anio', (int) $planilla->anio)
+                ->where('quincena_pago_mes',  (int) $planilla->mes)
+                ->where('quincena_pago_num',  (int) $planilla->quincena)
+                ->groupBy('empleado_id')
+                ->selectRaw('empleado_id, SUM(horas) as total_horas')
+                ->pluck('total_horas', 'empleado_id') : collect();
+
             DB::connection('rrhh')->beginTransaction();
             try {
                 $agregados = 0;
                 foreach ($empleados as $emp) {
-                    $nombre    = trim($emp->apellidos . ', ' . $emp->nombres);
-                    $monto     = round((float) $emp->salario_base, 2);
-                    $retencion = round($monto * self::RETENCION_ISR_PCT, 2);
-                    $liquido   = round($monto - $retencion, 2);
-                    $descServ  = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
+                    $nombre   = trim($emp->apellidos . ', ' . $emp->nombres);
+                    $descServ = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
+
+                    if (isset($desvinculacionMapH[$emp->id])) {
+                        $fechaDesv      = Carbon::parse($desvinculacionMapH[$emp->id]);
+                        $diasTrabajados = max(0, $inicioQH->diffInDays($fechaDesv) + 1);
+                        $descServ      .= " — {$diasTrabajados} días (hasta " . $fechaDesv->format('d/m') . ')';
+                    } else {
+                        $diasTrabajados = $diasQH;
+                    }
+
+                    $hrsExt = (float) ($horasExtrasH[$emp->id] ?? 0);
+                    $montos = $this->calcularMontos((float) $emp->salario_base, $diasTrabajados, $hrsExt, 0, 0);
 
                     PlanillaSPLinea::create([
                         'planilla_sp_id'       => $id,
                         'empleado_id'          => $emp->id,
                         'nombre'               => $nombre,
                         'descripcion_servicio' => $descServ,
-                        'monto_honorario'      => $monto,
-                        'retencion_isr'        => $retencion,
-                        'liquido'              => $liquido,
+                        'dias_periodo'         => $diasTrabajados,
+                        'dias_permiso'         => 0,
+                        'dias_incapacidad'     => 0,
+                        'dias_trabajados'      => $diasTrabajados,
+                        'salario_base'         => (float) $emp->salario_base,
+                        'monto_honorario'      => $montos['montoHonorario'],
+                        'hrs_ext_diurnas'      => $hrsExt,
+                        'hrs_nocturnas'        => 0,
+                        'hrs_feriadas'         => 0,
+                        'monto_hrs_ext'        => $montos['montoExt'],
+                        'monto_hrs_noc'        => 0,
+                        'monto_hrs_fer'        => 0,
+                        'total_ingresos'       => $montos['totalIngresos'],
+                        'retencion_isr'        => $montos['retencion'],
+                        'liquido'              => $montos['liquido'],
                     ]);
                     $agregados++;
                 }
@@ -886,7 +1049,8 @@ class PlanillaSPController extends RRHHBaseController
     {
         $lineas = PlanillaSPLinea::where('planilla_sp_id', $planilla->id)->get();
         $planilla->update([
-            'total_honorarios' => round($lineas->sum(fn($l) => (float) $l->monto_honorario), 2),
+            // total_honorarios acumula el total_ingresos (base + extras) para el encabezado
+            'total_honorarios' => round($lineas->sum(fn($l) => (float) ($l->total_ingresos ?: $l->monto_honorario)), 2),
             'total_retencion'  => round($lineas->sum(fn($l) => (float) $l->retencion_isr), 2),
             'total_neto'       => round($lineas->sum(fn($l) => (float) $l->liquido), 2),
         ]);

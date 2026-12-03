@@ -12,13 +12,25 @@ class PlanillaSPLinea extends Model
     protected $fillable = [
         'planilla_sp_id', 'empleado_id', 'nombre', 'nit', 'descripcion_servicio',
         'dias_periodo', 'dias_permiso', 'dias_incapacidad', 'dias_trabajados',
-        'monto_honorario', 'retencion_isr', 'liquido', 'notas',
+        'salario_base', 'monto_honorario',
+        'hrs_ext_diurnas', 'hrs_nocturnas', 'hrs_feriadas',
+        'monto_hrs_ext', 'monto_hrs_noc', 'monto_hrs_fer',
+        'total_ingresos',
+        'retencion_isr', 'liquido', 'notas',
     ];
 
     protected $casts = [
-        'monto_honorario' => 'decimal:2',
-        'retencion_isr'   => 'decimal:2',
-        'liquido'         => 'decimal:2',
+        'salario_base'     => 'decimal:2',
+        'monto_honorario'  => 'decimal:2',
+        'hrs_ext_diurnas'  => 'decimal:2',
+        'hrs_nocturnas'    => 'decimal:2',
+        'hrs_feriadas'     => 'decimal:2',
+        'monto_hrs_ext'    => 'decimal:2',
+        'monto_hrs_noc'    => 'decimal:2',
+        'monto_hrs_fer'    => 'decimal:2',
+        'total_ingresos'   => 'decimal:2',
+        'retencion_isr'    => 'decimal:2',
+        'liquido'          => 'decimal:2',
     ];
 
     public function planilla()
