@@ -142,15 +142,19 @@ class PlanillaAguinaldoService
             ? $fechaSalida
             : $fechaCorte;
 
-        // Años de antigüedad (fracción)
-        $diasTrabajados = $fechaIngreso->diffInDays($corteEfectivo);
+        // +1: el día de ingreso es laborado (conteo inclusivo, igual que CT Art. 196)
+        $diasTrabajados  = $fechaIngreso->diffInDays($corteEfectivo) + 1;
         $aniosAntiguedad = $this->cc($diasTrabajados / 365.0);
 
-        $tramo        = $this->determinarTramo($aniosAntiguedad);
-        $diasCalculado = $this->diasSegunTramo($tramo, $aniosAntiguedad, $fechaIngreso, $fechaCorte);
+        $tramo = $this->determinarTramo($aniosAntiguedad);
 
-        $salarioBase    = (float) $emp->salario_base;
-        $bruto          = $this->cc($diasCalculado * ($salarioBase / 30.0));
+        // Proporcional: sin redondeo intermedio → cc() se aplica solo al bruto final
+        $diasCalculado = $tramo === 'proporcional'
+            ? $diasTrabajados / 365.0 * 15.0
+            : $this->diasSegunTramo($tramo, $aniosAntiguedad, $fechaIngreso, $corteEfectivo);
+
+        $salarioBase = (float) $emp->salario_base;
+        $bruto       = $this->cc($diasCalculado * ($salarioBase / 30.0));
 
         // ISR
         $isr = $this->calcularISR($bruto, $exencionISR);
