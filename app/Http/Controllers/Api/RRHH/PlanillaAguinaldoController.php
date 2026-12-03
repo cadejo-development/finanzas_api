@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\RRHH;
 
+use App\Http\Controllers\Api\RRHH\Traits\RRHHCapturesExceptions;
 use App\Models\RRHH\PlanillaAguinaldo;
 use App\Models\RRHH\PlanillaAguinaldoLinea;
 use App\Services\RRHH\PlanillaAguinaldoService;
@@ -9,10 +10,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 
 class PlanillaAguinaldoController extends RRHHBaseController
 {
+    use RRHHCapturesExceptions;
     public function __construct(
         private PlanillaAguinaldoService $svc,
     ) {}
@@ -63,7 +64,7 @@ class PlanillaAguinaldoController extends RRHHBaseController
 
     public function generar(Request $request): JsonResponse
     {
-        try {
+        return $this->captureAndRespond($request, function () use ($request) {
             $validated = $request->validate([
                 'anio'       => 'required|integer|min:2020|max:2099',
                 'fecha_pago' => 'nullable|date',
@@ -88,17 +89,14 @@ class PlanillaAguinaldoController extends RRHHBaseController
                 'message' => "Planilla de aguinaldo {$anio} generada correctamente.",
                 'data'    => $planilla,
             ]);
-        } catch (\Throwable $e) {
-            Log::error('PlanillaAguinaldo: Error en generar', ['error' => $e->getMessage(), 'trace' => $e->getTraceAsString()]);
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
-        }
+        });
     }
 
     // ─── Recalcular ───────────────────────────────────────────────────────────
 
-    public function recalcular(int $id): JsonResponse
+    public function recalcular(int $id, Request $request): JsonResponse
     {
-        try {
+        return $this->captureAndRespond($request, function () use ($id) {
             $planilla = PlanillaAguinaldo::findOrFail($id);
 
             if ($planilla->estado === 'cerrada') {
@@ -115,17 +113,14 @@ class PlanillaAguinaldoController extends RRHHBaseController
                 'message' => 'Planilla recalculada correctamente.',
                 'data'    => $planilla,
             ]);
-        } catch (\Throwable $e) {
-            Log::error('PlanillaAguinaldo: Error en recalcular', ['error' => $e->getMessage()]);
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
-        }
+        });
     }
 
     // ─── Cerrar ───────────────────────────────────────────────────────────────
 
-    public function cerrar(int $id): JsonResponse
+    public function cerrar(int $id, Request $request): JsonResponse
     {
-        try {
+        return $this->captureAndRespond($request, function () use ($id) {
             $planilla = PlanillaAguinaldo::findOrFail($id);
 
             if ($planilla->estado === 'cerrada') {
@@ -143,17 +138,14 @@ class PlanillaAguinaldoController extends RRHHBaseController
                 'message' => "Planilla de aguinaldo {$planilla->anio} cerrada correctamente.",
                 'data'    => $planilla->fresh(),
             ]);
-        } catch (\Throwable $e) {
-            Log::error('PlanillaAguinaldo: Error en cerrar', ['error' => $e->getMessage()]);
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
-        }
+        });
     }
 
     // ─── Update línea (override días / excluir / restaurar) ──────────────────
 
     public function updateLinea(int $id, int $lineaId, Request $request): JsonResponse
     {
-        try {
+        return $this->captureAndRespond($request, function () use ($id, $lineaId, $request) {
             $planilla = PlanillaAguinaldo::findOrFail($id);
 
             if ($planilla->estado === 'cerrada') {
@@ -205,10 +197,7 @@ class PlanillaAguinaldoController extends RRHHBaseController
                 'message' => 'Línea actualizada.',
                 'data'    => $linea->fresh(),
             ]);
-        } catch (\Throwable $e) {
-            Log::error('PlanillaAguinaldo: Error en updateLinea', ['error' => $e->getMessage()]);
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
-        }
+        });
     }
 
     // ─── Exportar (data para Excel) ───────────────────────────────────────────

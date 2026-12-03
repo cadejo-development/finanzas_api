@@ -73,28 +73,46 @@ class PlanillaAguinaldoService
 
     /**
      * Cargar todos los empleados que deben aparecer en la planilla:
-     * - Activos al momento del corte
-     * - Desvinculados durante el año (proporcional)
+     * - Activos al momento del corte (activo=true en pgsql.empleados)
+     * - Desvinculados durante el año (estado=aprobado en rrhh.desvinculaciones,
+     *   con fecha_efectiva entre inicio del año y fecha_corte)
+     *
+     * No usa fecha_salida ni tipo_planilla en pgsql.empleados (no existen).
+     * Las fechas de salida vienen de rrhh.desvinculaciones.fecha_efectiva.
      */
     private function cargarEmpleados(int $anio, Carbon $fechaCorte): \Illuminate\Support\Collection
     {
-        return DB::connection('pgsql')
+        $inicioAnio = Carbon::create($anio, 1, 1)->toDateString();
+        $corteStr   = $fechaCorte->toDateString();
+
+        // Desvinculados DENTRO del año (hasta el corte): reciben aguinaldo proporcional
+        $desvinculados = DB::connection('rrhh')
+            ->table('desvinculaciones')
+            ->where('estado', 'aprobado')
+            ->where('fecha_efectiva', '>=', $inicioAnio)
+            ->where('fecha_efectiva', '<=', $corteStr)
+            ->select('empleado_id', 'fecha_efectiva')
+            ->get()
+            ->keyBy('empleado_id');
+
+        $desvinculadosIds = $desvinculados->keys()->all();
+
+        $empleados = DB::connection('pgsql')
             ->table('empleados as e')
             ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
             ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
             ->leftJoin('departamentos as d', 'd.id', '=', 'e.departamento_id')
-            ->where(function ($q) use ($anio, $fechaCorte) {
-                // Activos al corte (o sin fecha de salida)
-                $q->whereNull('e.fecha_salida')
-                  ->orWhere('e.fecha_salida', '>', $fechaCorte->toDateString());
+            ->where('e.fecha_ingreso', '<=', $corteStr)
+            ->where(function ($q) use ($desvinculadosIds) {
+                $q->where('e.activo', true);
+                if (!empty($desvinculadosIds)) {
+                    $q->orWhereIn('e.id', $desvinculadosIds);
+                }
             })
-            ->where('e.fecha_ingreso', '<=', $fechaCorte->toDateString())
-            ->where('e.activo', true)
             ->select([
                 'e.id', 'e.nombres', 'e.apellidos', 'e.codigo',
-                'e.fecha_ingreso', 'e.fecha_salida',
+                'e.fecha_ingreso',
                 'e.salario_base',
-                'e.tipo_planilla',
                 'c.nombre as cargo_nombre',
                 's.nombre as sucursal_nombre',
                 'd.nombre as departamento_nombre',
@@ -102,6 +120,13 @@ class PlanillaAguinaldoService
             ->orderBy('s.nombre')
             ->orderBy('e.apellidos')
             ->get();
+
+        // Adjuntar fecha_desvinculacion a los empleados que aplique
+        return $empleados->map(function ($emp) use ($desvinculados) {
+            $desvRow = $desvinculados->get($emp->id);
+            $emp->fecha_desvinculacion = $desvRow?->fecha_efectiva;
+            return $emp;
+        });
     }
 
     /**
@@ -110,7 +135,7 @@ class PlanillaAguinaldoService
     public function calcularLinea(object $emp, Carbon $fechaCorte, float $exencionISR, bool $descuentaISSSAFP): array
     {
         $fechaIngreso = Carbon::parse($emp->fecha_ingreso);
-        $fechaSalida  = $emp->fecha_salida ? Carbon::parse($emp->fecha_salida) : null;
+        $fechaSalida  = !empty($emp->fecha_desvinculacion) ? Carbon::parse($emp->fecha_desvinculacion) : null;
 
         // Fecha efectiva de corte: la menor entre fecha_corte y fecha_salida
         $corteEfectivo = $fechaSalida && $fechaSalida->lt($fechaCorte)
