@@ -9,13 +9,13 @@ use Illuminate\Support\Facades\DB;
 
 class PlanillaAguinaldoService
 {
-    // Tabla ISR quincenal El Salvador (Art. 37 Ley ISR) — aplicada al aguinaldo gravado
-    // según práctica recomendada: aguinaldo gravado = bruto - exención ($1,500)
-    private const TRAMOS_ISR_QUINCENAL = [
-        ['desde' => 0,       'hasta' => 202.88,          'fija' => 0,      'pct' => 0,    'exceso' => 0],
-        ['desde' => 202.89,  'hasta' => 456.52,           'fija' => 0,      'pct' => 0.10, 'exceso' => 202.88],
-        ['desde' => 456.53,  'hasta' => 1142.86,          'fija' => 25.36,  'pct' => 0.20, 'exceso' => 456.52],
-        ['desde' => 1142.87, 'hasta' => PHP_FLOAT_MAX,    'fija' => 162.56, 'pct' => 0.30, 'exceso' => 1142.86],
+    // Tasas marginales anuales Art. 37 Ley ISR El Salvador
+    // Se aplica la tasa del bracket del salario anual al aguinaldo gravado
+    private const BRACKETS_ANUALES = [
+        ['hasta' => 4064.00,          'pct' => 0.00],
+        ['hasta' => 9142.86,          'pct' => 0.10],
+        ['hasta' => 22857.14,         'pct' => 0.20],
+        ['hasta' => PHP_FLOAT_MAX,    'pct' => 0.30],
     ];
 
     private function cc(float $v): float
@@ -37,18 +37,26 @@ class PlanillaAguinaldoService
         return $cfg;
     }
 
-    /** Calcular ISR sobre monto de aguinaldo usando tabla anual. */
-    public function calcularISR(float $bruto, float $exencion): float
+    /**
+     * ISR sobre aguinaldo gravado usando tasa marginal del salario anual (Art. 37 Ley ISR).
+     * Lógica: la misma tasa que grava el salario del empleado aplica al excedente del aguinaldo.
+     * aguinaldo gravado = bruto - exención ($1,500 per DL 669-673/2026)
+     */
+    public function calcularISR(float $bruto, float $exencion, float $salarioMensual = 0.0): float
     {
-        $base = max(0.0, $bruto - $exencion);
-        if ($base <= 0) return 0.0;
+        $gravado = max(0.0, $bruto - $exencion);
+        if ($gravado <= 0) return 0.0;
 
-        foreach (self::TRAMOS_ISR_QUINCENAL as $t) {
-            if ($base >= $t['desde'] && $base <= $t['hasta']) {
-                return $this->cc($t['fija'] + ($base - $t['exceso']) * $t['pct']);
+        $salarioAnual = $salarioMensual * 12;
+        $tasa = 0.0;
+        foreach (self::BRACKETS_ANUALES as $b) {
+            if ($salarioAnual <= $b['hasta']) {
+                $tasa = $b['pct'];
+                break;
             }
         }
-        return 0.0;
+
+        return $this->cc($gravado * $tasa);
     }
 
     /** Determinar tramo según años de antigüedad. */
@@ -157,8 +165,8 @@ class PlanillaAguinaldoService
         $salarioBase = (float) $emp->salario_base;
         $bruto       = $this->cc($diasCalculado * ($salarioBase / 30.0));
 
-        // ISR
-        $isr = $this->calcularISR($bruto, $exencionISR);
+        // ISR: tasa marginal según salario anual aplicada al gravado
+        $isr = $this->calcularISR($bruto, $exencionISR, $salarioBase);
 
         // ISSS/AFP (posición mayoritaria: no aplican; pero si está configurado sí)
         // Para aguinaldo NO calculamos ISSS/AFP — están en la config pero no afectan el neto
@@ -319,7 +327,7 @@ class PlanillaAguinaldoService
 
             $salario = (float) $linea->salario_base;
             $bruto   = $this->cc($diasEfectivos * ($salario / 30.0));
-            $isr     = $this->calcularISR($bruto, $exencionISR);
+            $isr     = $this->calcularISR($bruto, $exencionISR, $salario);
             $neto    = $this->cc($bruto - $isr);
 
             $linea->update([
