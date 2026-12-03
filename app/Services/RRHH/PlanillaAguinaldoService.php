@@ -9,12 +9,13 @@ use Illuminate\Support\Facades\DB;
 
 class PlanillaAguinaldoService
 {
-    // Tabla ISR anual El Salvador (Art. 37 Ley ISR)
-    private const TRAMOS_ISR_ANUAL = [
-        ['desde' => 0,         'hasta' => 4064.00,    'fija' => 0,      'pct' => 0,    'exceso' => 0],
-        ['desde' => 4064.01,   'hasta' => 9142.86,    'fija' => 0,      'pct' => 0.10, 'exceso' => 4064.00],
-        ['desde' => 9142.87,   'hasta' => 22857.14,   'fija' => 507.68, 'pct' => 0.20, 'exceso' => 9142.86],
-        ['desde' => 22857.15,  'hasta' => PHP_FLOAT_MAX, 'fija' => 3285.21, 'pct' => 0.30, 'exceso' => 22857.14],
+    // Tabla ISR quincenal El Salvador (Art. 37 Ley ISR) — aplicada al aguinaldo gravado
+    // según práctica recomendada: aguinaldo gravado = bruto - exención ($1,500)
+    private const TRAMOS_ISR_QUINCENAL = [
+        ['desde' => 0,       'hasta' => 202.88,          'fija' => 0,      'pct' => 0,    'exceso' => 0],
+        ['desde' => 202.89,  'hasta' => 456.52,           'fija' => 0,      'pct' => 0.10, 'exceso' => 202.88],
+        ['desde' => 456.53,  'hasta' => 1142.86,          'fija' => 25.36,  'pct' => 0.20, 'exceso' => 456.52],
+        ['desde' => 1142.87, 'hasta' => PHP_FLOAT_MAX,    'fija' => 162.56, 'pct' => 0.30, 'exceso' => 1142.86],
     ];
 
     private function cc(float $v): float
@@ -42,7 +43,7 @@ class PlanillaAguinaldoService
         $base = max(0.0, $bruto - $exencion);
         if ($base <= 0) return 0.0;
 
-        foreach (self::TRAMOS_ISR_ANUAL as $t) {
+        foreach (self::TRAMOS_ISR_QUINCENAL as $t) {
             if ($base >= $t['desde'] && $base <= $t['hasta']) {
                 return $this->cc($t['fija'] + ($base - $t['exceso']) * $t['pct']);
             }
