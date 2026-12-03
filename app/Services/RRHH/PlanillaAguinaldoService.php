@@ -194,7 +194,7 @@ class PlanillaAguinaldoService
         $planilla = PlanillaAguinaldo::firstOrCreate(
             ['anio' => $anio],
             [
-                'estado'             => 'borrador',
+                'estado'             => 'activa',
                 'fecha_corte'        => $fechaCorte->toDateString(),
                 'fecha_pago'         => $fechaPago,
                 'exencion_isr'       => $exencionISR,
@@ -205,6 +205,7 @@ class PlanillaAguinaldoService
 
         // Recalcular: actualizar config snapshot y regenerar líneas
         $planilla->update([
+            'estado'             => 'activa',
             'fecha_corte'        => $fechaCorte->toDateString(),
             'fecha_pago'         => $fechaPago ?? $planilla->fecha_pago,
             'exencion_isr'       => $exencionISR,
