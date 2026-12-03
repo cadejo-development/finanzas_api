@@ -207,52 +207,17 @@ class PlanillaSPController extends RRHHBaseController
             $finQ    = Carbon::parse($fechaFinQ);
             $diasQ   = $inicioQ->diffInDays($finQ) + 1; // 15 para Q1, variable para Q2
 
-            // Cargar permisos aprobados de día completo en el período (batch)
-            $permisosRaw = DB::connection('rrhh')
-                ->table('permisos')
-                ->whereIn('empleado_id', $empIds)
-                ->where('estado', 'aprobado')
-                ->where('es_dia_completo', true)
-                ->where('fecha', '<=', $fechaFinQ)
-                ->where(function ($q) use ($fechaInicioQ) {
-                    // Permiso que termina después del inicio: fecha + dias - 1 >= inicioQ
-                    // Simplificamos filtrando fecha >= inicioQ - 30 días y calculamos solapamiento en PHP
-                    $q->where('fecha', '>=', Carbon::parse($fechaInicioQ)->subDays(30)->toDateString());
-                })
-                ->select('empleado_id', 'fecha', DB::raw('COALESCE(dias, 1) as dias_permiso'))
-                ->get();
+            // Permisos e incapacidades del período de pago
+            $diasPermisoMap     = $this->getPermisosMapSP($empIds, $inicioQ, $finQ);
+            $diasIncapacidadMap = $this->getIncapacidadesMapSP($empIds, $inicioQ, $finQ);
 
-            // Cargar incapacidades que cruzan el período (batch)
-            $incapacidadesRaw = DB::connection('rrhh')
-                ->table('incapacidades')
-                ->whereIn('empleado_id', $empIds)
-                ->where('fecha_inicio', '<=', $fechaFinQ)
-                ->where('fecha_fin',    '>=', $fechaInicioQ)
-                ->select('empleado_id', 'fecha_inicio', 'fecha_fin')
-                ->get();
-
-            // Precalcular días de permiso e incapacidad por empleado en el período
-            $diasPermisoMap      = [];
-            $diasIncapacidadMap  = [];
-
-            foreach ($permisosRaw as $p) {
-                $permisoInicio = Carbon::parse($p->fecha);
-                $permisoFin    = $permisoInicio->copy()->addDays((int) $p->dias_permiso - 1);
-                // Solapamiento con [inicioQ, finQ]
-                $overlapStart  = $permisoInicio->lt($inicioQ) ? $inicioQ : $permisoInicio;
-                $overlapEnd    = $permisoFin->gt($finQ)       ? $finQ    : $permisoFin;
-                $dias          = max(0, $overlapStart->diffInDays($overlapEnd) + 1);
-                $diasPermisoMap[$p->empleado_id] = ($diasPermisoMap[$p->empleado_id] ?? 0) + $dias;
-            }
-
-            foreach ($incapacidadesRaw as $inc) {
-                $incInicio    = Carbon::parse($inc->fecha_inicio);
-                $incFin       = Carbon::parse($inc->fecha_fin);
-                $overlapStart = $incInicio->lt($inicioQ) ? $inicioQ : $incInicio;
-                $overlapEnd   = $incFin->gt($finQ)       ? $finQ    : $incFin;
-                $dias         = max(0, $overlapStart->diffInDays($overlapEnd) + 1);
-                $diasIncapacidadMap[$inc->empleado_id] = ($diasIncapacidadMap[$inc->empleado_id] ?? 0) + $dias;
-            }
+            // Control de horarios: período de trabajo para extras/nocturnas/feriadas
+            [$trabDesdeNI, $trabHastaNI] = $this->periodoTrabajo(
+                (int) $planilla->anio, (int) $planilla->mes, (int) $planilla->quincena
+            );
+            $horasExtrasNI   = $this->getHorasExtrasMapSP($empIds, $trabDesdeNI, $trabHastaNI);
+            $nocturnidadesNI = $this->getNocturnidadesMapSP($empIds, $trabDesdeNI, $trabHastaNI);
+            $feriadasNI      = $this->getFeriadasMapSP($empIds, $trabDesdeNI, $trabHastaNI);
 
             // IDs de empleados de nuevo ingreso en el período (para borrar solo esas líneas al recalcular)
             $empIdsIngreso = DB::connection('rrhh')
@@ -302,7 +267,10 @@ class PlanillaSPController extends RRHHBaseController
                     $diasIncapacidad  = min($diasIncapacidadMap[$ing->empleado_id] ?? 0, $diasPeriodo - $diasPermiso);
                     $diasTrabajados   = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
 
-                    $montos = $this->calcularMontos($salarioBase, $diasTrabajados, 0, 0, 0);
+                    $hrsExt = (float) ($horasExtrasNI[$ing->empleado_id] ?? 0);
+                    $hrsNoc = (float) ($nocturnidadesNI[$ing->empleado_id] ?? 0);
+                    $hrsFer = (float) ($feriadasNI[$ing->empleado_id] ?? 0);
+                    $montos = $this->calcularMontos($salarioBase, $diasTrabajados, $hrsExt, $hrsNoc, $hrsFer);
 
                     $nombre = $emp
                         ? trim($emp->nombres . ' ' . $emp->apellidos)
@@ -327,12 +295,12 @@ class PlanillaSPController extends RRHHBaseController
                         'dias_trabajados'      => $diasTrabajados,
                         'salario_base'         => $salarioBase,
                         'monto_honorario'      => $montos['montoHonorario'],
-                        'hrs_ext_diurnas'      => 0,
-                        'hrs_nocturnas'        => 0,
-                        'hrs_feriadas'         => 0,
-                        'monto_hrs_ext'        => 0,
-                        'monto_hrs_noc'        => 0,
-                        'monto_hrs_fer'        => 0,
+                        'hrs_ext_diurnas'      => $hrsExt,
+                        'hrs_nocturnas'        => $hrsNoc,
+                        'hrs_feriadas'         => $hrsFer,
+                        'monto_hrs_ext'        => $montos['montoExt'],
+                        'monto_hrs_noc'        => $montos['montoNoc'],
+                        'monto_hrs_fer'        => $montos['montoFer'],
                         'total_ingresos'       => $montos['totalIngresos'],
                         'retencion_isr'        => $montos['retencion'],
                         'liquido'              => $montos['liquido'],
@@ -583,6 +551,7 @@ class PlanillaSPController extends RRHHBaseController
             $inicioQ = Carbon::parse($fechaInicioQ);
             $finQ    = Carbon::parse($fechaFinQ);
             $diasQ   = $inicioQ->diffInDays($finQ) + 1;
+            [$trabDesde, $trabHasta] = $this->periodoTrabajo((int) $planilla->anio, (int) $planilla->mes, (int) $planilla->quincena);
 
             DB::connection('rrhh')->beginTransaction();
             try {
@@ -625,51 +594,52 @@ class PlanillaSPController extends RRHHBaseController
                     ->orderBy('fecha_efectiva')
                     ->pluck('fecha_efectiva', 'empleado_id') : collect();
 
-                // Horas extras aprobadas en la quincena (batch) para honorarios regulares
-                $horasExtrasMapHon = $empIdsHon ? DB::connection('rrhh')
-                    ->table('horas_extras_solicitudes')
-                    ->whereIn('empleado_id', $empIdsHon)
-                    ->where('estado', 'aprobada')
-                    ->where('quincena_pago_anio', (int) $planilla->anio)
-                    ->where('quincena_pago_mes',  (int) $planilla->mes)
-                    ->where('quincena_pago_num',  (int) $planilla->quincena)
-                    ->groupBy('empleado_id')
-                    ->selectRaw('empleado_id, SUM(horas) as total_horas')
-                    ->pluck('total_horas', 'empleado_id') : collect();
+                // Control de horarios: extras, nocturnas, feriadas del período de trabajo
+                $horasExtrasMapHon   = $empIdsHon ? $this->getHorasExtrasMapSP($empIdsHon, $trabDesde, $trabHasta) : [];
+                $nocturnidadesMapHon = $empIdsHon ? $this->getNocturnidadesMapSP($empIdsHon, $trabDesde, $trabHasta) : [];
+                $feriadasMapHon      = $empIdsHon ? $this->getFeriadasMapSP($empIdsHon, $trabDesde, $trabHasta) : [];
+                // Permisos e incapacidades del período de pago
+                $permisosMapHon      = $empIdsHon ? $this->getPermisosMapSP($empIdsHon, $inicioQ, $finQ) : [];
+                $incapacidadesMapHon = $empIdsHon ? $this->getIncapacidadesMapSP($empIdsHon, $inicioQ, $finQ) : [];
 
                 foreach ($empleadosHon as $emp) {
                     $nombre   = trim($emp->apellidos . ', ' . $emp->nombres);
                     $descServ = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
 
-                    // Días trabajados: quincena completa o hasta desvinculación
                     if (isset($desvinculacionMapHon[$emp->id])) {
-                        $fechaDesv      = Carbon::parse($desvinculacionMapHon[$emp->id]);
-                        $diasTrabajados = max(0, $inicioQ->diffInDays($fechaDesv) + 1);
-                        $descServ      .= " — {$diasTrabajados} días (hasta " . $fechaDesv->format('d/m') . ')';
+                        $fechaDesv   = Carbon::parse($desvinculacionMapHon[$emp->id]);
+                        $diasPeriodo = max(0, $inicioQ->diffInDays($fechaDesv) + 1);
+                        $descServ   .= " — {$diasPeriodo} días (hasta " . $fechaDesv->format('d/m') . ')';
                     } else {
-                        $diasTrabajados = $diasQ;
+                        $diasPeriodo = $diasQ;
                     }
 
+                    $diasPermiso      = min($permisosMapHon[$emp->id] ?? 0, $diasPeriodo);
+                    $diasIncapacidad  = min($incapacidadesMapHon[$emp->id] ?? 0, $diasPeriodo - $diasPermiso);
+                    $diasTrabajados   = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
+
                     $hrsExt = (float) ($horasExtrasMapHon[$emp->id] ?? 0);
-                    $montos = $this->calcularMontos((float) $emp->salario_base, $diasTrabajados, $hrsExt, 0, 0);
+                    $hrsNoc = (float) ($nocturnidadesMapHon[$emp->id] ?? 0);
+                    $hrsFer = (float) ($feriadasMapHon[$emp->id] ?? 0);
+                    $montos = $this->calcularMontos((float) $emp->salario_base, $diasTrabajados, $hrsExt, $hrsNoc, $hrsFer);
 
                     PlanillaSPLinea::create([
                         'planilla_sp_id'       => $id,
                         'empleado_id'          => $emp->id,
                         'nombre'               => $nombre,
                         'descripcion_servicio' => $descServ,
-                        'dias_periodo'         => $diasTrabajados,
-                        'dias_permiso'         => 0,
-                        'dias_incapacidad'     => 0,
+                        'dias_periodo'         => $diasPeriodo,
+                        'dias_permiso'         => $diasPermiso,
+                        'dias_incapacidad'     => $diasIncapacidad,
                         'dias_trabajados'      => $diasTrabajados,
                         'salario_base'         => (float) $emp->salario_base,
                         'monto_honorario'      => $montos['montoHonorario'],
                         'hrs_ext_diurnas'      => $hrsExt,
-                        'hrs_nocturnas'        => 0,
-                        'hrs_feriadas'         => 0,
+                        'hrs_nocturnas'        => $hrsNoc,
+                        'hrs_feriadas'         => $hrsFer,
                         'monto_hrs_ext'        => $montos['montoExt'],
-                        'monto_hrs_noc'        => 0,
-                        'monto_hrs_fer'        => 0,
+                        'monto_hrs_noc'        => $montos['montoNoc'],
+                        'monto_hrs_fer'        => $montos['montoFer'],
                         'total_ingresos'       => $montos['totalIngresos'],
                         'retencion_isr'        => $montos['retencion'],
                         'liquido'              => $montos['liquido'],
@@ -731,57 +701,14 @@ class PlanillaSPController extends RRHHBaseController
                         ->get()
                         ->keyBy('id');
 
-                    // Permisos e incapacidades batch
-                    $permisosRaw = DB::connection('rrhh')
-                        ->table('permisos')
-                        ->whereIn('empleado_id', $empIdsIng)
-                        ->where('estado', 'aprobado')
-                        ->where('es_dia_completo', true)
-                        ->where('fecha', '<=', $fechaFinQ)
-                        ->where('fecha', '>=', $inicioQ->copy()->subDays(30)->toDateString())
-                        ->select('empleado_id', 'fecha', DB::raw('COALESCE(dias, 1) as dias_permiso'))
-                        ->get();
+                    // Permisos e incapacidades del período de pago
+                    $diasPermisoMap     = $this->getPermisosMapSP($empIdsIng, $inicioQ, $finQ);
+                    $diasIncapacidadMap = $this->getIncapacidadesMapSP($empIdsIng, $inicioQ, $finQ);
 
-                    $incapacidadesRaw = DB::connection('rrhh')
-                        ->table('incapacidades')
-                        ->whereIn('empleado_id', $empIdsIng)
-                        ->where('fecha_inicio', '<=', $fechaFinQ)
-                        ->where('fecha_fin',    '>=', $fechaInicioQ)
-                        ->select('empleado_id', 'fecha_inicio', 'fecha_fin')
-                        ->get();
-
-                    $diasPermisoMap     = [];
-                    $diasIncapacidadMap = [];
-
-                    foreach ($permisosRaw as $p) {
-                        $pIni  = Carbon::parse($p->fecha);
-                        $pFin  = $pIni->copy()->addDays((int) $p->dias_permiso - 1);
-                        $oStart = $pIni->lt($inicioQ) ? $inicioQ : $pIni;
-                        $oEnd   = $pFin->gt($finQ)    ? $finQ    : $pFin;
-                        $dias   = max(0, $oStart->diffInDays($oEnd) + 1);
-                        $diasPermisoMap[$p->empleado_id] = ($diasPermisoMap[$p->empleado_id] ?? 0) + $dias;
-                    }
-
-                    foreach ($incapacidadesRaw as $inc) {
-                        $iIni  = Carbon::parse($inc->fecha_inicio);
-                        $iFin  = Carbon::parse($inc->fecha_fin);
-                        $oStart = $iIni->lt($inicioQ) ? $inicioQ : $iIni;
-                        $oEnd   = $iFin->gt($finQ)    ? $finQ    : $iFin;
-                        $dias   = max(0, $oStart->diffInDays($oEnd) + 1);
-                        $diasIncapacidadMap[$inc->empleado_id] = ($diasIncapacidadMap[$inc->empleado_id] ?? 0) + $dias;
-                    }
-
-                    // Horas extras aprobadas para nuevo ingreso (batch)
-                    $horasExtrasMapIng = DB::connection('rrhh')
-                        ->table('horas_extras_solicitudes')
-                        ->whereIn('empleado_id', $empIdsIng)
-                        ->where('estado', 'aprobada')
-                        ->where('quincena_pago_anio', (int) $planilla->anio)
-                        ->where('quincena_pago_mes',  (int) $planilla->mes)
-                        ->where('quincena_pago_num',  (int) $planilla->quincena)
-                        ->groupBy('empleado_id')
-                        ->selectRaw('empleado_id, SUM(horas) as total_horas')
-                        ->pluck('total_horas', 'empleado_id');
+                    // Control de horarios: extras, nocturnas, feriadas del período de trabajo
+                    $horasExtrasMapIng   = $this->getHorasExtrasMapSP($empIdsIng, $trabDesde, $trabHasta);
+                    $nocturnidadesMapIng = $this->getNocturnidadesMapSP($empIdsIng, $trabDesde, $trabHasta);
+                    $feriadasMapIng      = $this->getFeriadasMapSP($empIdsIng, $trabDesde, $trabHasta);
 
                     foreach ($ingresos as $ing) {
                         $emp         = $empleadosIng[$ing->empleado_id] ?? null;
@@ -801,13 +728,15 @@ class PlanillaSPController extends RRHHBaseController
                             }
                         }
 
-                        $diasPeriodo    = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
+                        $diasPeriodo     = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
                         $diasPermiso     = min($diasPermisoMap[$ing->empleado_id] ?? 0, $diasPeriodo);
                         $diasIncapacidad = min($diasIncapacidadMap[$ing->empleado_id] ?? 0, $diasPeriodo - $diasPermiso);
                         $diasTrabajados  = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
 
                         $hrsExt = (float) ($horasExtrasMapIng[$ing->empleado_id] ?? 0);
-                        $montos = $this->calcularMontos($salarioBase, $diasTrabajados, $hrsExt, 0, 0);
+                        $hrsNoc = (float) ($nocturnidadesMapIng[$ing->empleado_id] ?? 0);
+                        $hrsFer = (float) ($feriadasMapIng[$ing->empleado_id] ?? 0);
+                        $montos = $this->calcularMontos($salarioBase, $diasTrabajados, $hrsExt, $hrsNoc, $hrsFer);
 
                         $nombre = $emp
                             ? trim($emp->nombres . ' ' . $emp->apellidos)
@@ -833,11 +762,11 @@ class PlanillaSPController extends RRHHBaseController
                             'salario_base'         => $salarioBase,
                             'monto_honorario'      => $montos['montoHonorario'],
                             'hrs_ext_diurnas'      => $hrsExt,
-                            'hrs_nocturnas'        => 0,
-                            'hrs_feriadas'         => 0,
+                            'hrs_nocturnas'        => $hrsNoc,
+                            'hrs_feriadas'         => $hrsFer,
                             'monto_hrs_ext'        => $montos['montoExt'],
-                            'monto_hrs_noc'        => 0,
-                            'monto_hrs_fer'        => 0,
+                            'monto_hrs_noc'        => $montos['montoNoc'],
+                            'monto_hrs_fer'        => $montos['montoFer'],
                             'total_ingresos'       => $montos['totalIngresos'],
                             'retencion_isr'        => $montos['retencion'],
                             'liquido'              => $montos['liquido'],
@@ -950,17 +879,15 @@ class PlanillaSPController extends RRHHBaseController
                 ->orderBy('fecha_efectiva')
                 ->pluck('fecha_efectiva', 'empleado_id') : collect();
 
-            // Horas extras aprobadas para la quincena
-            $horasExtrasH = $empIdsHon && $planilla->quincena ? DB::connection('rrhh')
-                ->table('horas_extras_solicitudes')
-                ->whereIn('empleado_id', $empIdsHon)
-                ->where('estado', 'aprobada')
-                ->where('quincena_pago_anio', (int) $planilla->anio)
-                ->where('quincena_pago_mes',  (int) $planilla->mes)
-                ->where('quincena_pago_num',  (int) $planilla->quincena)
-                ->groupBy('empleado_id')
-                ->selectRaw('empleado_id, SUM(horas) as total_horas')
-                ->pluck('total_horas', 'empleado_id') : collect();
+            // Control de horarios: período de trabajo para esta quincena de pago
+            [$htDesde, $htHasta] = $planilla->quincena
+                ? $this->periodoTrabajo((int) $planilla->anio, (int) $planilla->mes, (int) $planilla->quincena)
+                : [$inicioQH, $finQH];
+            $horasExtrasH    = $empIdsHon ? $this->getHorasExtrasMapSP($empIdsHon, $htDesde, $htHasta) : [];
+            $nocturnidadesH  = $empIdsHon ? $this->getNocturnidadesMapSP($empIdsHon, $htDesde, $htHasta) : [];
+            $feriadasH       = $empIdsHon ? $this->getFeriadasMapSP($empIdsHon, $htDesde, $htHasta) : [];
+            $permisosH       = $empIdsHon ? $this->getPermisosMapSP($empIdsHon, $inicioQH, $finQH) : [];
+            $incapacidadesH  = $empIdsHon ? $this->getIncapacidadesMapSP($empIdsHon, $inicioQH, $finQH) : [];
 
             DB::connection('rrhh')->beginTransaction();
             try {
@@ -970,33 +897,39 @@ class PlanillaSPController extends RRHHBaseController
                     $descServ = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
 
                     if (isset($desvinculacionMapH[$emp->id])) {
-                        $fechaDesv      = Carbon::parse($desvinculacionMapH[$emp->id]);
-                        $diasTrabajados = max(0, $inicioQH->diffInDays($fechaDesv) + 1);
-                        $descServ      .= " — {$diasTrabajados} días (hasta " . $fechaDesv->format('d/m') . ')';
+                        $fechaDesv   = Carbon::parse($desvinculacionMapH[$emp->id]);
+                        $diasPeriodo = max(0, $inicioQH->diffInDays($fechaDesv) + 1);
+                        $descServ   .= " — {$diasPeriodo} días (hasta " . $fechaDesv->format('d/m') . ')';
                     } else {
-                        $diasTrabajados = $diasQH;
+                        $diasPeriodo = $diasQH;
                     }
 
+                    $diasPermiso      = min($permisosH[$emp->id] ?? 0, $diasPeriodo);
+                    $diasIncapacidad  = min($incapacidadesH[$emp->id] ?? 0, $diasPeriodo - $diasPermiso);
+                    $diasTrabajados   = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
+
                     $hrsExt = (float) ($horasExtrasH[$emp->id] ?? 0);
-                    $montos = $this->calcularMontos((float) $emp->salario_base, $diasTrabajados, $hrsExt, 0, 0);
+                    $hrsNoc = (float) ($nocturnidadesH[$emp->id] ?? 0);
+                    $hrsFer = (float) ($feriadasH[$emp->id] ?? 0);
+                    $montos = $this->calcularMontos((float) $emp->salario_base, $diasTrabajados, $hrsExt, $hrsNoc, $hrsFer);
 
                     PlanillaSPLinea::create([
                         'planilla_sp_id'       => $id,
                         'empleado_id'          => $emp->id,
                         'nombre'               => $nombre,
                         'descripcion_servicio' => $descServ,
-                        'dias_periodo'         => $diasTrabajados,
-                        'dias_permiso'         => 0,
-                        'dias_incapacidad'     => 0,
+                        'dias_periodo'         => $diasPeriodo,
+                        'dias_permiso'         => $diasPermiso,
+                        'dias_incapacidad'     => $diasIncapacidad,
                         'dias_trabajados'      => $diasTrabajados,
                         'salario_base'         => (float) $emp->salario_base,
                         'monto_honorario'      => $montos['montoHonorario'],
                         'hrs_ext_diurnas'      => $hrsExt,
-                        'hrs_nocturnas'        => 0,
-                        'hrs_feriadas'         => 0,
+                        'hrs_nocturnas'        => $hrsNoc,
+                        'hrs_feriadas'         => $hrsFer,
                         'monto_hrs_ext'        => $montos['montoExt'],
-                        'monto_hrs_noc'        => 0,
-                        'monto_hrs_fer'        => 0,
+                        'monto_hrs_noc'        => $montos['montoNoc'],
+                        'monto_hrs_fer'        => $montos['montoFer'],
                         'total_ingresos'       => $montos['totalIngresos'],
                         'retencion_isr'        => $montos['retencion'],
                         'liquido'              => $montos['liquido'],
@@ -1066,5 +999,172 @@ class PlanillaSPController extends RRHHBaseController
             $fin    = Carbon::create($anio, $mes)->endOfMonth()->toDateString();
         }
         return [$inicio, $fin];
+    }
+
+    /**
+     * Período de trabajo (control de horarios) para una quincena de pago.
+     * Q1 paga trabajo de Q2 del mes anterior; Q2 paga trabajo de Q1 del mismo mes.
+     */
+    private function periodoTrabajo(int $anio, int $mes, int $quincena): array
+    {
+        if ($quincena === 1) {
+            $mesTrab  = $mes === 1 ? 12 : $mes - 1;
+            $anioTrab = $mes === 1 ? $anio - 1 : $anio;
+            $desde    = Carbon::create($anioTrab, $mesTrab, 16);
+            $hasta    = Carbon::create($anioTrab, $mesTrab)->endOfMonth()->startOfDay();
+        } else {
+            $desde = Carbon::create($anio, $mes, 1);
+            $hasta = Carbon::create($anio, $mes, 15);
+        }
+        return [$desde, $hasta];
+    }
+
+    /** Horas extras del período de trabajo (> 44 hrs/semana) desde horarios_empleado. */
+    private function getHorasExtrasMapSP(array $empIds, Carbon $desde, Carbon $hasta): array
+    {
+        if (empty($empIds)) return [];
+        $horarios = DB::connection('pgsql')
+            ->table('horarios_empleado')
+            ->whereIn('empleado_id', $empIds)
+            ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
+            ->where('tipo', 'normal')
+            ->whereNotNull('hora_inicio')
+            ->whereNotNull('hora_fin')
+            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin']);
+
+        $toMins = fn(string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
+        $grouped = [];
+        foreach ($horarios as $h) {
+            $eid     = (int) $h->empleado_id;
+            $weekKey = Carbon::parse($h->fecha)->format('o-W');
+            $grouped[$eid][$weekKey][$h->fecha][] = $h;
+        }
+        $result = [];
+        foreach ($grouped as $eid => $semanas) {
+            $result[$eid] = 0.0;
+            foreach ($semanas as $diasDeSemana) {
+                $totalSemanah = 0.0;
+                foreach ($diasDeSemana as $turnos) {
+                    foreach ($turnos as $t) {
+                        $i = $toMins($t->hora_inicio);
+                        $f = $toMins($t->hora_fin);
+                        if ($f <= $i) $f += 1440;
+                        $totalSemanah += ($f - $i) / 60.0;
+                    }
+                }
+                $result[$eid] += max(0.0, $totalSemanah - 44.0);
+            }
+        }
+        return array_map(fn($h) => round($h, 2), $result);
+    }
+
+    /** Horas nocturnas del período de trabajo (19:00–24:00 y 00:00–06:00). */
+    private function getNocturnidadesMapSP(array $empIds, Carbon $desde, Carbon $hasta): array
+    {
+        if (empty($empIds)) return [];
+        $horarios = DB::connection('pgsql')
+            ->table('horarios_empleado')
+            ->whereIn('empleado_id', $empIds)
+            ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
+            ->where('tipo', 'normal')
+            ->whereNotNull('hora_inicio')
+            ->whereNotNull('hora_fin')
+            ->get(['empleado_id', 'hora_inicio', 'hora_fin']);
+
+        $result = [];
+        $toMins = fn(string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
+        foreach ($horarios as $h) {
+            $eid    = (int) $h->empleado_id;
+            $inicio = $toMins($h->hora_inicio);
+            $fin    = $toMins($h->hora_fin);
+            if ($fin <= $inicio) $fin += 1440;
+            $noct = 0;
+            $z1s = max($inicio, 19 * 60); $z1e = min($fin, 24 * 60);
+            if ($z1e > $z1s) $noct += $z1e - $z1s;
+            if ($fin > 1440) $noct += min($fin, 1440 + 6 * 60) - 1440;
+            $result[$eid] = ($result[$eid] ?? 0.0) + $noct / 60.0;
+        }
+        return array_map(fn($h) => round($h, 2), $result);
+    }
+
+    /** Horas trabajadas en días de asueto del período de trabajo. */
+    private function getFeriadasMapSP(array $empIds, Carbon $desde, Carbon $hasta): array
+    {
+        if (empty($empIds)) return [];
+        $fechasAsueto = DB::connection('rrhh')
+            ->table('asuetos')
+            ->where('activo', true)
+            ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
+            ->pluck('fecha');
+        if ($fechasAsueto->isEmpty()) return [];
+
+        $horarios = DB::connection('pgsql')
+            ->table('horarios_empleado')
+            ->whereIn('empleado_id', $empIds)
+            ->whereIn('fecha', $fechasAsueto->all())
+            ->where('tipo', 'normal')
+            ->whereNotNull('hora_inicio')
+            ->whereNotNull('hora_fin')
+            ->get(['empleado_id', 'hora_inicio', 'hora_fin']);
+
+        $result = [];
+        $toMins = fn(string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
+        foreach ($horarios as $h) {
+            $eid    = (int) $h->empleado_id;
+            $inicio = $toMins($h->hora_inicio);
+            $fin    = $toMins($h->hora_fin);
+            if ($fin <= $inicio) $fin += 1440;
+            $result[$eid] = ($result[$eid] ?? 0.0) + ($fin - $inicio) / 60.0;
+        }
+        return array_map(fn($h) => round($h, 2), $result);
+    }
+
+    /** Días de permiso por empleado que solapan con el período de pago. */
+    private function getPermisosMapSP(array $empIds, Carbon $inicioQ, Carbon $finQ): array
+    {
+        if (empty($empIds)) return [];
+        $permisosRaw = DB::connection('rrhh')
+            ->table('permisos')
+            ->whereIn('empleado_id', $empIds)
+            ->where('estado', 'aprobado')
+            ->where('fecha', '<=', $finQ->toDateString())
+            ->where('fecha', '>=', $inicioQ->copy()->subDays(30)->toDateString())
+            ->select('empleado_id', 'fecha', DB::raw('COALESCE(dias, 1) as n_dias'))
+            ->get();
+
+        $map = [];
+        foreach ($permisosRaw as $p) {
+            $pIni   = Carbon::parse($p->fecha);
+            $pFin   = $pIni->copy()->addDays((int) $p->n_dias - 1);
+            $oStart = $pIni->lt($inicioQ) ? $inicioQ : $pIni;
+            $oEnd   = $pFin->gt($finQ)    ? $finQ    : $pFin;
+            $dias   = max(0, $oStart->diffInDays($oEnd) + 1);
+            $map[$p->empleado_id] = ($map[$p->empleado_id] ?? 0) + $dias;
+        }
+        return $map;
+    }
+
+    /** Días de incapacidad por empleado que solapan con el período de pago. */
+    private function getIncapacidadesMapSP(array $empIds, Carbon $inicioQ, Carbon $finQ): array
+    {
+        if (empty($empIds)) return [];
+        $incRaw = DB::connection('rrhh')
+            ->table('incapacidades')
+            ->whereIn('empleado_id', $empIds)
+            ->where('fecha_inicio', '<=', $finQ->toDateString())
+            ->where('fecha_fin',    '>=', $inicioQ->toDateString())
+            ->select('empleado_id', 'fecha_inicio', 'fecha_fin')
+            ->get();
+
+        $map = [];
+        foreach ($incRaw as $inc) {
+            $iIni   = Carbon::parse($inc->fecha_inicio);
+            $iFin   = Carbon::parse($inc->fecha_fin);
+            $oStart = $iIni->lt($inicioQ) ? $inicioQ : $iIni;
+            $oEnd   = $iFin->gt($finQ)    ? $finQ    : $iFin;
+            $dias   = max(0, $oStart->diffInDays($oEnd) + 1);
+            $map[$inc->empleado_id] = ($map[$inc->empleado_id] ?? 0) + $dias;
+        }
+        return $map;
     }
 }
