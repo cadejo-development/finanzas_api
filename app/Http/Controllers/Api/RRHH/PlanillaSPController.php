@@ -580,7 +580,7 @@ class PlanillaSPController extends RRHHBaseController
                     ->whereIn('e.id', $honorariosIds)
                     ->where('e.activo', true)
                     ->when($planilla->sucursal_id, fn($q) => $q->where('e.sucursal_id', $planilla->sucursal_id))
-                    ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'c.nombre as cargo_nombre')
+                    ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'e.fecha_ingreso', 'c.nombre as cargo_nombre')
                     ->get();
 
                 // Desvinculaciones mid-período para honorarios regulares (proration)
@@ -606,12 +606,28 @@ class PlanillaSPController extends RRHHBaseController
                     $nombre   = trim($emp->apellidos . ', ' . $emp->nombres);
                     $descServ = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
 
+                    // Inicio efectivo: fecha_ingreso si es posterior al inicio de la quincena
+                    $inicioEfectiva = $inicioQ->copy();
+                    if ($emp->fecha_ingreso) {
+                        $fechaIng = Carbon::parse($emp->fecha_ingreso);
+                        if ($fechaIng->gt($inicioQ)) {
+                            $inicioEfectiva = $fechaIng->copy();
+                        }
+                    }
+
+                    // Fin efectivo: fin de quincena o fecha de desvinculación
+                    $finEfectiva = $finQ->copy();
                     if (isset($desvinculacionMapHon[$emp->id])) {
-                        $fechaDesv   = Carbon::parse($desvinculacionMapHon[$emp->id]);
-                        $diasPeriodo = max(0, $inicioQ->diffInDays($fechaDesv) + 1);
-                        $descServ   .= " — {$diasPeriodo} días (hasta " . $fechaDesv->format('d/m') . ')';
-                    } else {
-                        $diasPeriodo = $diasQ;
+                        $fechaDesv = Carbon::parse($desvinculacionMapHon[$emp->id]);
+                        if ($fechaDesv->lt($finEfectiva)) {
+                            $finEfectiva = $fechaDesv->copy();
+                        }
+                    }
+
+                    $diasPeriodo = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
+
+                    if ($diasPeriodo < $diasQ) {
+                        $descServ .= " — {$diasPeriodo} días en período";
                     }
 
                     $diasPermiso      = min($permisosMapHon[$emp->id] ?? 0, $diasPeriodo);
@@ -841,7 +857,7 @@ class PlanillaSPController extends RRHHBaseController
                 ->whereIn('e.id', $honorariosIds)
                 ->where('e.activo', true)
                 ->whereNotIn('e.id', $yaPresentes)
-                ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'c.nombre as cargo_nombre')
+                ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'e.fecha_ingreso', 'c.nombre as cargo_nombre')
                 ->get();
 
             if ($planilla->sucursal_id) {
@@ -896,12 +912,28 @@ class PlanillaSPController extends RRHHBaseController
                     $nombre   = trim($emp->apellidos . ', ' . $emp->nombres);
                     $descServ = $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios';
 
+                    // Inicio efectivo: fecha_ingreso si es posterior al inicio de la quincena
+                    $inicioEfectivaH = $inicioQH->copy();
+                    if ($emp->fecha_ingreso) {
+                        $fechaIngH = Carbon::parse($emp->fecha_ingreso);
+                        if ($fechaIngH->gt($inicioQH)) {
+                            $inicioEfectivaH = $fechaIngH->copy();
+                        }
+                    }
+
+                    // Fin efectivo: fin de quincena o fecha de desvinculación
+                    $finEfectivaH = $finQH->copy();
                     if (isset($desvinculacionMapH[$emp->id])) {
-                        $fechaDesv   = Carbon::parse($desvinculacionMapH[$emp->id]);
-                        $diasPeriodo = max(0, $inicioQH->diffInDays($fechaDesv) + 1);
-                        $descServ   .= " — {$diasPeriodo} días (hasta " . $fechaDesv->format('d/m') . ')';
-                    } else {
-                        $diasPeriodo = $diasQH;
+                        $fechaDesv = Carbon::parse($desvinculacionMapH[$emp->id]);
+                        if ($fechaDesv->lt($finEfectivaH)) {
+                            $finEfectivaH = $fechaDesv->copy();
+                        }
+                    }
+
+                    $diasPeriodo = max(0, $inicioEfectivaH->diffInDays($finEfectivaH) + 1);
+
+                    if ($diasPeriodo < $diasQH) {
+                        $descServ .= " — {$diasPeriodo} días en período";
                     }
 
                     $diasPermiso      = min($permisosH[$emp->id] ?? 0, $diasPeriodo);
