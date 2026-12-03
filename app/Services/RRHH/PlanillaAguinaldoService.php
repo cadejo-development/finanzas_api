@@ -250,7 +250,10 @@ class PlanillaAguinaldoService
     }
 
     /**
-     * Recalcular planilla existente (mantiene overrides y exclusiones manuales).
+     * Recalcular planilla existente:
+     * - Recalcula montos de líneas activas existentes (respeta dias_override)
+     * - Agrega empleados nuevos que no estén en la planilla aún
+     * - No elimina ni excluye líneas existentes
      */
     public function recalcular(PlanillaAguinaldo $planilla): PlanillaAguinaldo
     {
@@ -258,7 +261,8 @@ class PlanillaAguinaldoService
         $exencionISR = (float) ($cfg['aguinaldo_exencion_isr'] ?? 1500.00);
         $descISSSAFP = (bool) ($cfg['aguinaldo_descuenta_isss_afp'] ?? false);
 
-        $fechaCorte  = Carbon::parse($planilla->fecha_corte);
+        $fechaCorte = Carbon::parse($planilla->fecha_corte);
+        $anio       = (int) $planilla->anio;
 
         // Actualizar config snapshot
         $planilla->update([
@@ -266,7 +270,23 @@ class PlanillaAguinaldoService
             'descuenta_isss_afp' => $descISSSAFP,
         ]);
 
-        // Recalcular solo líneas activas (respeta overrides de días)
+        // Empleados ya registrados en la planilla (cualquier estado)
+        $idsExistentes = $planilla->lineas()->pluck('empleado_id')->flip();
+
+        // Cargar lista completa de empleados elegibles
+        $empleados = $this->cargarEmpleados($anio, $fechaCorte);
+
+        // Agregar los que no están en la planilla todavía
+        foreach ($empleados as $emp) {
+            if ($idsExistentes->has($emp->id)) continue;
+            if (!$emp->salario_base || (float) $emp->salario_base <= 0) continue;
+
+            $linea = $this->calcularLinea($emp, $fechaCorte, $exencionISR, $descISSSAFP);
+            $linea['planilla_aguinaldo_id'] = $planilla->id;
+            PlanillaAguinaldoLinea::create($linea);
+        }
+
+        // Recalcular líneas activas (respeta dias_override)
         $lineasActivas = $planilla->lineas()->where('estado', 'activo')->get();
 
         $totalBruto = 0.0;
@@ -274,7 +294,6 @@ class PlanillaAguinaldoService
         $totalNeto  = 0.0;
 
         foreach ($lineasActivas as $linea) {
-            // Usar dias_override si existe, si no recalcular
             $diasEfectivos = $linea->dias_override !== null
                 ? (float) $linea->dias_override
                 : (float) $linea->dias_calculado;
