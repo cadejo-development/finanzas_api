@@ -905,8 +905,8 @@ Route::prefix('compras/admin')->middleware(['auth:sanctum', 'role:admin_compras,
     Route::get('view-as/{identifier}', [\App\Http\Controllers\Api\Compras\ViewAsController::class, 'lookup']);
 });
 
-// ─── RRHH Admin — Departamentos (portal_admin, rrhh_admin, rrhh_analista) ────
-Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,rrhh_analista'])->group(function () {
+// ─── RRHH Admin — Departamentos (portal_admin, rrhh_admin, rrhh_analista, rrhh_analista_jr) ────
+Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,rrhh_analista,rrhh_analista_jr'])->group(function () {
     Route::get('view-as/{identifier}',                       [\App\Http\Controllers\Api\RRHH\ViewAsController::class, 'lookup']);
     Route::get('departamentos',                              [DepartamentosController::class, 'index']);
     Route::post('departamentos',                             [DepartamentosController::class, 'store']);

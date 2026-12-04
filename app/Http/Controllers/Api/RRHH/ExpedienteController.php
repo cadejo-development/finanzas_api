@@ -70,6 +70,14 @@ class ExpedienteController extends RRHHBaseController
     {
         if ($this->esAdminRrhh()) return;
 
+        // Analistas RRHH (Sr y Jr): acceso total a todos los expedientes (activos e inactivos)
+        if ($this->esAnalistaRrhh()) {
+            if (!\Illuminate\Support\Facades\DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->exists()) {
+                abort(404, 'Empleado no encontrado.');
+            }
+            return;
+        }
+
         // Rol empleado puro: solo puede ver su propio expediente
         if ($this->esEmpleado()) {
             if (!$this->esEmpleadoPropio($empleadoId)) {
