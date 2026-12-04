@@ -596,6 +596,11 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
     Route::delete('empleados/{empleadoId}/suspensiones/{id}',       [\App\Http\Controllers\Api\RRHH\SuspensionEmpleadoController::class, 'destroy']);
     Route::post('suspensiones/vencer-expiradas',                    [\App\Http\Controllers\Api\RRHH\SuspensionEmpleadoController::class, 'vencerExpiradas']);
 
+    // Aprobación de horas extras antes del cierre de planilla
+    Route::get('aprobaciones-horas-extras',              [\App\Http\Controllers\Api\RRHH\AprobacionHorasExtrasController::class, 'index']);
+    Route::post('aprobaciones-horas-extras',             [\App\Http\Controllers\Api\RRHH\AprobacionHorasExtrasController::class, 'store']);
+    Route::post('aprobaciones-horas-extras/bulk',        [\App\Http\Controllers\Api\RRHH\AprobacionHorasExtrasController::class, 'bulk']);
+
     // Contratos por ingreso
     Route::get('ingresos/{ingresoId}/contratos',            [ContratoEmpleadoController::class, 'porIngreso']);
     Route::post('ingresos/{ingresoId}/contratos',           [ContratoEmpleadoController::class, 'store']);

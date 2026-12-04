@@ -899,8 +899,23 @@ class PlanillasController extends RRHHBaseController
             $grouped[(int) $h->empleado_id][$h->fecha][] = $h;
         }
 
+        // Cargar compensaciones: empleados cuyas extras no se pagan (gerente dio compensatorio)
+        $compensados = DB::connection('rrhh')
+            ->table('aprobaciones_horas_extras')
+            ->whereIn('empleado_id', $empIds)
+            ->where('anio', $anioP)->where('mes', $mesP)->where('quincena', $quincenaP)
+            ->where('estado', 'compensada')
+            ->pluck('empleado_id')
+            ->flip()
+            ->all();
+
         $result = [];
         foreach ($grouped as $eid => $dias) {
+            // Si el gerente marcó sus extras como compensadas, no se pagan
+            if (isset($compensados[$eid])) {
+                $result[$eid] = 0.0;
+                continue;
+            }
             $result[$eid] = 0.0;
             foreach ($dias as $turnos) {
                 $totalH = 0.0; $totalN = 0.0;
