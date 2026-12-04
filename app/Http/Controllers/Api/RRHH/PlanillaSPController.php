@@ -579,6 +579,7 @@ class PlanillaSPController extends RRHHBaseController
                     ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
                     ->whereIn('e.id', $honorariosIds)
                     ->where('e.activo', true)
+                    ->where('e.estado_contrato', '!=', 'suspendido')
                     ->when($planilla->sucursal_id, fn($q) => $q->where('e.sucursal_id', $planilla->sucursal_id))
                     ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'e.fecha_ingreso', 'c.nombre as cargo_nombre')
                     ->get();
@@ -856,6 +857,7 @@ class PlanillaSPController extends RRHHBaseController
                 ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
                 ->whereIn('e.id', $honorariosIds)
                 ->where('e.activo', true)
+                ->where('e.estado_contrato', '!=', 'suspendido')
                 ->whereNotIn('e.id', $yaPresentes)
                 ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'e.fecha_ingreso', 'c.nombre as cargo_nombre')
                 ->get();

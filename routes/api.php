@@ -590,6 +590,12 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
     Route::get('empleados/{empleadoId}/contratos',          [ContratoEmpleadoController::class, 'porEmpleado']);
     Route::post('empleados/{empleadoId}/contratos',         [ContratoEmpleadoController::class, 'storeParaEmpleado']);
 
+    // Suspensiones de contrato
+    Route::get('empleados/{empleadoId}/suspensiones',               [\App\Http\Controllers\Api\RRHH\SuspensionEmpleadoController::class, 'index']);
+    Route::post('empleados/{empleadoId}/suspensiones',              [\App\Http\Controllers\Api\RRHH\SuspensionEmpleadoController::class, 'store']);
+    Route::delete('empleados/{empleadoId}/suspensiones/{id}',       [\App\Http\Controllers\Api\RRHH\SuspensionEmpleadoController::class, 'destroy']);
+    Route::post('suspensiones/vencer-expiradas',                    [\App\Http\Controllers\Api\RRHH\SuspensionEmpleadoController::class, 'vencerExpiradas']);
+
     // Contratos por ingreso
     Route::get('ingresos/{ingresoId}/contratos',            [ContratoEmpleadoController::class, 'porIngreso']);
     Route::post('ingresos/{ingresoId}/contratos',           [ContratoEmpleadoController::class, 'store']);

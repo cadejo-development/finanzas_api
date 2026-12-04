@@ -10,9 +10,11 @@ class Empleado extends Model
     protected $connection = 'pgsql';
     protected $table = 'empleados';
 
+    const ESTADOS_CONTRATO = ['activo', 'inactivo', 'suspendido'];
+
     protected $fillable = [
         'codigo', 'nombres', 'apellidos', 'email',
-        'cargo_id', 'plaza_id', 'sucursal_id', 'departamento_id', 'activo', 'aud_usuario',
+        'cargo_id', 'plaza_id', 'sucursal_id', 'departamento_id', 'activo', 'estado_contrato', 'aud_usuario',
         'salario_base', 'salario_manual', 'es_pensionado', 'fecha_ingreso', 'fecha_contrato_sp', 'sync_excluido',
     ];
 
@@ -48,5 +50,17 @@ class Empleado extends Model
     public function jefaturas()
     {
         return $this->hasMany(EmpleadoJefatura::class);
+    }
+
+    public function suspensiones()
+    {
+        return $this->hasMany(SuspensionEmpleado::class);
+    }
+
+    public function suspensionActiva()
+    {
+        return $this->hasOne(SuspensionEmpleado::class)
+                    ->where('estado', 'activa')
+                    ->latest('fecha_inicio');
     }
 }

@@ -465,6 +465,7 @@ class PlanillasController extends RRHHBaseController
                     $q->orWhereIn('e.id', $desvinculadosIds);
                 }
             })
+            ->where('e.estado_contrato', '!=', 'suspendido')
             ->select('e.id', 'e.salario_base', 's.geo_departamento_id', 'e.es_pensionado', 'e.fecha_ingreso');
 
         $fechaInicioStr = $fechaInicio->toDateString();
@@ -1674,6 +1675,7 @@ class PlanillasController extends RRHHBaseController
                              ->where('tp.slug', '=', $tipoPlanilla);
                     })
                     ->where('e.activo', true)
+                    ->where('e.estado_contrato', '!=', 'suspendido')
                     ->pluck('e.id')->unique()->toArray();
             } elseif ($tipoPlanilla === 'honorarios') {
                 // Honorarios: solo tipo asignado explícitamente
@@ -1787,6 +1789,7 @@ class PlanillasController extends RRHHBaseController
                         $join->on('tp.id', '=', 'etp.tipo_planilla_id')->where('tp.slug', '=', $tipoPlanilla);
                     })
                     ->where('e.activo', true)
+                    ->where('e.estado_contrato', '!=', 'suspendido')
                     ->where('e.salario_base', '>', 0)
                     ->where(function ($q) use ($fechaFinStr) {
                         $q->whereNull('etp.fecha_inicio')->orWhere('etp.fecha_inicio', '<=', $fechaFinStr);

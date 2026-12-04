@@ -334,7 +334,8 @@ abstract class RRHHBaseController extends Controller
 
         $query = DB::connection('pgsql')
             ->table('empleados')
-            ->where('activo', true);
+            ->where('activo', true)
+            ->where('estado_contrato', '!=', 'suspendido');
 
         if ($sucursalId = $request->input('sucursal_id')) {
             $query->where('sucursal_id', (int) $sucursalId);
