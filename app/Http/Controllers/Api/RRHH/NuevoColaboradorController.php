@@ -53,27 +53,15 @@ class NuevoColaboradorController extends RRHHBaseController
     // ─────────────────────────────────────────────────────────────────────────
     public function cargos(Request $request): JsonResponse
     {
-        $q = DB::connection('pgsql')->table('cargos')
+        // Devuelve todos los cargos activos — sin filtrar por plazas,
+        // porque los cargos no pertenecen exclusivamente a un departamento.
+        $rows = DB::connection('pgsql')->table('cargos')
             ->where('activo', true)
             ->orderBy('nombre')
-            ->select('id', 'nombre', 'codigo');
+            ->select('id', 'nombre', 'codigo')
+            ->get();
 
-        // Filtrar por departamento cuando hay plazas configuradas; si no hay plazas
-        // para ese departamento devolvemos todos los cargos activos para que el
-        // usuario siempre tenga opciones disponibles.
-        if ($request->filled('departamento_id')) {
-            $deptId = (int) $request->departamento_id;
-            $hayPlazas = DB::connection('pgsql')->table('plazas')
-                ->where('departamento_id', $deptId)->where('activo', true)->exists();
-            if ($hayPlazas) {
-                $q->whereIn('id', fn ($s) =>
-                    $s->select('cargo_id')->from('plazas')
-                      ->where('departamento_id', $deptId)->where('activo', true)
-                );
-            }
-        }
-
-        return response()->json(['success' => true, 'data' => $q->get()]);
+        return response()->json(['success' => true, 'data' => $rows]);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -107,12 +95,14 @@ class NuevoColaboradorController extends RRHHBaseController
     // ─────────────────────────────────────────────────────────────────────────
     public function plazasDisponibles(Request $request): JsonResponse
     {
+        // Retorna TODAS las plazas del cargo/sucursal (vacantes y ocupadas).
+        // El frontend muestra las ocupadas deshabilitadas pero visibles.
         $q = DB::connection('pgsql')
             ->table('plazas')
             ->where('activo', true)
-            ->where('estado', 'vacante')
+            ->orderByRaw("CASE WHEN estado = 'vacante' THEN 0 ELSE 1 END")
             ->orderBy('codigo')
-            ->select('id', 'codigo', 'puesto', 'sucursal_unidad', 'tipo_plaza');
+            ->select('id', 'codigo', 'puesto', 'sucursal_unidad', 'tipo_plaza', 'estado');
 
         if ($request->filled('cargo_id')) {
             $q->where('cargo_id', (int) $request->cargo_id);
