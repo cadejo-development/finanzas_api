@@ -88,6 +88,46 @@ class NuevoColaboradorController extends RRHHBaseController
     }
 
     // ─────────────────────────────────────────────────────────────────────────
+    // GET /api/rrhh/admin/tipos-planilla
+    // ─────────────────────────────────────────────────────────────────────────
+    public function tiposPlanilla(): JsonResponse
+    {
+        $tipos = DB::table('tipo_planilla')
+            ->where('activo', true)
+            ->orderBy('id')
+            ->select('id', 'slug', 'nombre')
+            ->get();
+
+        return response()->json(['success' => true, 'data' => $tipos]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // GET /api/rrhh/admin/plazas-disponibles?cargo_id=X&sucursal_id=Y
+    // Retorna plazas con estado='vacante' para el cargo/sucursal dados.
+    // ─────────────────────────────────────────────────────────────────────────
+    public function plazasDisponibles(Request $request): JsonResponse
+    {
+        $q = DB::connection('pgsql')
+            ->table('plazas')
+            ->where('activo', true)
+            ->where('estado', 'vacante')
+            ->orderBy('codigo')
+            ->select('id', 'codigo', 'puesto', 'sucursal_unidad', 'tipo_plaza');
+
+        if ($request->filled('cargo_id')) {
+            $q->where('cargo_id', (int) $request->cargo_id);
+        }
+        if ($request->filled('sucursal_id')) {
+            $q->where('departamento_id', function ($sub) use ($request) {
+                $sub->select('id')->from('departamentos')
+                    ->where('sucursal_id', (int) $request->sucursal_id);
+            });
+        }
+
+        return response()->json(['success' => true, 'data' => $q->get()]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // GET /api/rrhh/admin/tipos-contrato
     // ─────────────────────────────────────────────────────────────────────────
     public function tiposContrato(): JsonResponse
@@ -127,6 +167,8 @@ class NuevoColaboradorController extends RRHHBaseController
                 'tipo_contrato_id'      => 'nullable|integer',
                 'fecha_inicio_contrato' => 'nullable|date',
                 'fecha_fin_contrato'    => 'nullable|date',
+                // Planilla
+                'tipo_planilla_id'      => 'nullable|integer',
                 // Datos personales
                 'fecha_nacimiento'      => 'nullable|date',
                 'genero'                => 'nullable|in:masculino,femenino,otro',
@@ -245,6 +287,58 @@ class NuevoColaboradorController extends RRHHBaseController
                     'created_at'       => $ahora,
                     'updated_at'       => $ahora,
                 ]);
+            }
+
+            // ── 5b. Tipo de planilla ───────────────────────────────────────
+            if (!empty($data['tipo_planilla_id'])) {
+                DB::connection('pgsql')->table('empleado_tipo_planilla')->insertOrIgnore([
+                    'empleado_id'      => $empleadoId,
+                    'tipo_planilla_id' => $data['tipo_planilla_id'],
+                    'fecha_inicio'     => $data['fecha_ingreso'],
+                    'fecha_fin'        => null,
+                    'created_at'       => $ahora,
+                    'updated_at'       => $ahora,
+                ]);
+            }
+
+            // ── 5c. Plaza PLTEMP para contratos temporales ─────────────────
+            // Si se seleccionó un tipo de contrato temporal y no hay plaza asignada,
+            // se crea automáticamente una plaza temporal con código PLTEMPmmYY.
+            if (!empty($data['tipo_contrato_id']) && empty($data['plaza_id'])) {
+                $tipoContrato = DB::connection('rrhh')
+                    ->table('tipos_contrato')
+                    ->where('id', $data['tipo_contrato_id'])
+                    ->first();
+
+                if ($tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP')) {
+                    $mes   = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('m');
+                    $anio  = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('y');
+                    $codigoPlaza = 'PLTEMP' . $mes . $anio;
+
+                    $plazaId = DB::connection('pgsql')->table('plazas')->insertGetId([
+                        'cargo_id'          => $data['cargo_id'] ?? null,
+                        'departamento_id'   => $data['departamento_id'] ?? null,
+                        'codigo'            => $codigoPlaza,
+                        'activo'            => true,
+                        'puesto'            => DB::connection('pgsql')
+                            ->table('cargos')->where('id', $data['cargo_id'])->value('nombre') ?? '',
+                        'sucursal_unidad'   => DB::connection('pgsql')
+                            ->table('sucursales')->where('id', $data['sucursal_id'])->value('nombre') ?? '',
+                        'estado'            => 'ocupada',
+                        'tipo_plaza'        => 'temporal',
+                        'fecha_creacion'    => $data['fecha_ingreso'],
+                        'fecha_ocupacion'   => $data['fecha_ingreso'],
+                        'fecha_liberacion'  => $data['fecha_fin_contrato'] ?? null,
+                        'aud_usuario'       => $audUsuario,
+                        'created_at'        => $ahora,
+                        'updated_at'        => $ahora,
+                    ]);
+
+                    // Asignar la plaza creada al empleado
+                    DB::connection('pgsql')->table('empleados')
+                        ->where('id', $empleadoId)
+                        ->update(['plaza_id' => $plazaId, 'updated_at' => $ahora]);
+                }
             }
 
             // ── 6. Cuenta de usuario + email de bienvenida ─────────────────

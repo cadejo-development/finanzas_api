@@ -920,9 +920,11 @@ Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh
     Route::get('empleados',                                  [DepartamentosController::class, 'todosEmpleados']);
     Route::get('sucursales',                                 [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'sucursales']);
     Route::get('tipos-contrato',                             [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'tiposContrato']);
+    Route::get('tipos-planilla',                             [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'tiposPlanilla']);
     Route::get('departamentos-select',                       [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'departamentosSelect']);
     Route::get('cargos',                                     [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'cargos']);
     Route::get('check-codigo',                               [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'checkCodigo']);
+    Route::get('plazas-disponibles',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'plazasDisponibles']);
     Route::post('nuevo-colaborador', [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'store'])->middleware('role:rrhh_admin');
     Route::get('empleados/inactivos',                        [DepartamentosController::class, 'empleadosInactivos']);
 
