@@ -311,9 +311,12 @@ class NuevoColaboradorController extends RRHHBaseController
                     ->first();
 
                 if ($tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP')) {
-                    $mes   = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('m');
-                    $anio  = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('y');
-                    $codigoPlaza = 'PLTEMP' . $mes . $anio;
+                    $mes    = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('m');
+                    $anio   = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('y');
+                    $base   = 'PLTEMP' . $mes . $anio;
+                    $existe = DB::connection('pgsql')->table('plazas')
+                        ->where('codigo', 'like', $base . '%')->count();
+                    $codigoPlaza = $existe === 0 ? $base : $base . '-' . str_pad($existe + 1, 3, '0', STR_PAD_LEFT);
 
                     $plazaId = DB::connection('pgsql')->table('plazas')->insertGetId([
                         'cargo_id'          => $data['cargo_id'] ?? null,
