@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api\RRHH;
 use App\Mail\RRHH\BienvenidaEmpleadoMail;
 use App\Models\RRHH\ExpedienteDatosPersonales;
 use App\Models\RRHH\ExpedienteDocumento;
+use App\Models\RRHH\IngresoPersonal;
+use App\Models\RRHH\PeriodoPrueba;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -65,6 +67,20 @@ class NuevoColaboradorController extends RRHHBaseController
     }
 
     // ─────────────────────────────────────────────────────────────────────────
+    // GET /api/rrhh/admin/siguiente-codigo
+    // Retorna el siguiente código de empleado (max numérico + 1)
+    // ─────────────────────────────────────────────────────────────────────────
+    public function siguienteCodigo(): JsonResponse
+    {
+        $max = DB::connection('pgsql')
+            ->table('empleados')
+            ->whereRaw("codigo ~ '^[0-9]+$'")
+            ->max(DB::raw('CAST(codigo AS INTEGER)'));
+
+        return response()->json(['siguiente' => ($max ?? 0) + 1]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // GET /api/rrhh/admin/check-codigo?codigo=xxx
     // ─────────────────────────────────────────────────────────────────────────
     public function checkCodigo(Request $request): JsonResponse
@@ -90,28 +106,39 @@ class NuevoColaboradorController extends RRHHBaseController
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // GET /api/rrhh/admin/plazas-disponibles?cargo_id=X&sucursal_id=Y
-    // Retorna plazas con estado='vacante' para el cargo/sucursal dados.
+    // GET /api/rrhh/admin/plazas-disponibles?sucursal_id=X&departamento_id=Y
+    // Retorna TODAS las plazas del departamento/sucursal con nombre del ocupante.
     // ─────────────────────────────────────────────────────────────────────────
     public function plazasDisponibles(Request $request): JsonResponse
     {
-        // Retorna TODAS las plazas del cargo/sucursal (vacantes y ocupadas).
-        // El frontend muestra las ocupadas deshabilitadas pero visibles.
         $q = DB::connection('pgsql')
-            ->table('plazas')
-            ->where('activo', true)
-            ->orderByRaw("CASE WHEN estado = 'vacante' THEN 0 ELSE 1 END")
-            ->orderBy('codigo')
-            ->select('id', 'codigo', 'puesto', 'sucursal_unidad', 'tipo_plaza', 'estado');
+            ->table('plazas as p')
+            ->leftJoin('empleados as e', function ($j) {
+                $j->on('e.plaza_id', '=', 'p.id')->where('e.activo', true);
+            })
+            ->leftJoin('cargos as c', 'c.id', '=', 'p.cargo_id')
+            ->where('p.activo', true)
+            ->orderByRaw("CASE WHEN p.estado = 'vacante' THEN 0 ELSE 1 END")
+            ->orderBy('c.nombre')
+            ->orderBy('p.codigo')
+            ->select(
+                'p.id', 'p.codigo', 'p.puesto', 'p.sucursal_unidad',
+                'p.tipo_plaza', 'p.estado', 'p.cargo_id',
+                'c.nombre as cargo_nombre',
+                DB::raw("TRIM(COALESCE(e.nombres,'') || ' ' || COALESCE(e.apellidos,'')) AS ocupante_nombre")
+            );
 
-        if ($request->filled('cargo_id')) {
-            $q->where('cargo_id', (int) $request->cargo_id);
-        }
-        if ($request->filled('sucursal_id')) {
-            $q->where('departamento_id', function ($sub) use ($request) {
+        if ($request->filled('departamento_id')) {
+            $q->where('p.departamento_id', (int) $request->departamento_id);
+        } elseif ($request->filled('sucursal_id')) {
+            $q->whereIn('p.departamento_id', function ($sub) use ($request) {
                 $sub->select('id')->from('departamentos')
                     ->where('sucursal_id', (int) $request->sucursal_id);
             });
+        }
+
+        if ($request->filled('cargo_id')) {
+            $q->where('p.cargo_id', (int) $request->cargo_id);
         }
 
         return response()->json(['success' => true, 'data' => $q->get()]);
@@ -179,6 +206,10 @@ class NuevoColaboradorController extends RRHHBaseController
                 'afp_numero'            => 'nullable|string|max:60',
                 // Acceso
                 'crear_cuenta'          => 'boolean',
+                // Período de prueba (solo para indefinidos)
+                'tiene_periodo_prueba'  => 'boolean',
+                'prueba_fecha_inicio'   => 'nullable|date',
+                'prueba_fecha_fin'      => 'nullable|date|after_or_equal:prueba_fecha_inicio',
             ]);
 
             // ── 1. Validar unicidad de código ──────────────────────────────
@@ -334,7 +365,48 @@ class NuevoColaboradorController extends RRHHBaseController
                 }
             }
 
-            // ── 6. Cuenta de usuario + email de bienvenida ─────────────────
+            // ── 6. Ingreso de Personal (temporales + indefinidos con período de prueba) ──
+            $tipoContrato = !empty($data['tipo_contrato_id'])
+                ? DB::connection('rrhh')->table('tipos_contrato')->where('id', $data['tipo_contrato_id'])->first()
+                : null;
+
+            $esTemporal        = $tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP');
+            $tienePeriodoPrueba = ($data['tiene_periodo_prueba'] ?? false) && !$esTemporal;
+
+            if ($esTemporal || $tienePeriodoPrueba) {
+                $nombre          = trim("{$data['nombres']} {$data['apellidos']}");
+                $cargoNombre     = $data['cargo_id']
+                    ? DB::connection('pgsql')->table('cargos')->where('id', $data['cargo_id'])->value('nombre')
+                    : null;
+                $sucursalNombre  = $data['sucursal_id']
+                    ? DB::connection('pgsql')->table('sucursales')->where('id', $data['sucursal_id'])->value('nombre')
+                    : null;
+
+                $ingreso = IngresoPersonal::create([
+                    'empleado_id'      => $empleadoId,
+                    'registrado_por_id'=> $request->user()?->id,
+                    'empleado_nombre'  => $nombre,
+                    'cargo_nombre'     => $cargoNombre,
+                    'sucursal_nombre'  => $sucursalNombre,
+                    'fecha_ingreso'    => $data['fecha_ingreso'],
+                    'confirmacion'     => 'pendiente',
+                    'aud_usuario'      => $audUsuario,
+                ]);
+
+                // Si es indefinido con período de prueba, crear el registro de prueba
+                if ($tienePeriodoPrueba && !empty($data['prueba_fecha_inicio'])) {
+                    PeriodoPrueba::create([
+                        'ingreso_id'       => $ingreso->id,
+                        'empleado_id'      => $empleadoId,
+                        'fecha_inicio'     => $data['prueba_fecha_inicio'],
+                        'fecha_fin_estimada' => $data['prueba_fecha_fin'] ?? null,
+                        'estado'           => 'en_prueba',
+                        'aud_usuario'      => $audUsuario,
+                    ]);
+                }
+            }
+
+            // ── 7. Cuenta de usuario + email de bienvenida ─────────────────
             $cuentaCreada = false;
             if (($data['crear_cuenta'] ?? false) && !empty($data['email'])) {
                 $emailLower      = strtolower(trim($data['email']));
