@@ -29,6 +29,9 @@ use App\Http\Controllers\Api\Compras\BrewRecetasController;
 use App\Http\Controllers\Api\Compras\BrewLotesController;
 use App\Http\Controllers\Api\Compras\BrewCatalogosController;
 use App\Http\Controllers\Api\Compras\BrewLevaduraLotesController;
+use App\Http\Controllers\Api\Compras\BrewMedicionesController;
+use App\Http\Controllers\Api\Compras\BrewTastingController;
+use App\Http\Controllers\Api\Compras\BrewAuditoriasController;
 use App\Http\Controllers\Api\PortalController;
 use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\RRHH\CatalogosRRHHController;
@@ -398,6 +401,29 @@ Route::prefix('compras')->middleware(['auth:sanctum', 'view-as'])->group(functio
         Route::delete('levadura-lotes/{id}',               [BrewLevaduraLotesController::class, 'destroy']);
         Route::post('levadura-lotes/{id}/pitches',         [BrewLevaduraLotesController::class, 'storePitch']);
         Route::delete('levadura-lotes/{id}/pitches/{pid}', [BrewLevaduraLotesController::class, 'destroyPitch']);
+
+        // Mediciones diarias
+        Route::get('mediciones',                   [BrewMedicionesController::class, 'index']);
+        Route::post('mediciones',                  [BrewMedicionesController::class, 'store']);
+        Route::delete('mediciones/{fecha}',        [BrewMedicionesController::class, 'destroy']);
+
+        // Tasting Botella
+        Route::get('tasting/lotes',                [BrewTastingController::class, 'lotesDisponibles']);
+        Route::get('tasting',                      [BrewTastingController::class, 'index']);
+        Route::post('tasting',                     [BrewTastingController::class, 'store']);
+        Route::get('tasting/{id}',                 [BrewTastingController::class, 'show']);
+        Route::delete('tasting/{id}',              [BrewTastingController::class, 'destroy']);
+        Route::get('tasting/lotes/{loteId}/hitos', [BrewTastingController::class, 'hitosLote']);
+
+        // Auditorías RTCA BPM
+        Route::get('auditorias',                        [BrewAuditoriasController::class, 'index']);
+        Route::post('auditorias',                       [BrewAuditoriasController::class, 'store']);
+        Route::get('auditorias/{id}',                   [BrewAuditoriasController::class, 'show']);
+        Route::put('auditorias/{id}',                   [BrewAuditoriasController::class, 'update']);
+        Route::delete('auditorias/{id}',                [BrewAuditoriasController::class, 'destroy']);
+        Route::put('auditorias/{id}/scores',            [BrewAuditoriasController::class, 'saveScores']);
+        Route::put('auditorias/{id}/findings',          [BrewAuditoriasController::class, 'saveFindings']);
+        Route::post('auditorias/{id}/seguimientos',     [BrewAuditoriasController::class, 'storeSeguimiento']);
 
         // Catálogos (Brilo + local)
         Route::prefix('catalogos')->group(function () {
