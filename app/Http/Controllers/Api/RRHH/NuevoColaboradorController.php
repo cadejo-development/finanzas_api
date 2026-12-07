@@ -118,13 +118,15 @@ class NuevoColaboradorController extends RRHHBaseController
             })
             ->leftJoin('cargos as c', 'c.id', '=', 'p.cargo_id')
             ->where('p.activo', true)
-            ->orderByRaw("CASE WHEN p.estado = 'vacante' THEN 0 ELSE 1 END")
+            // Estado efectivo: ocupada si el join encuentra un empleado O si p.estado ya dice ocupada
+            ->orderByRaw("CASE WHEN e.id IS NOT NULL OR p.estado != 'vacante' THEN 1 ELSE 0 END")
             ->orderBy('c.nombre')
             ->orderBy('p.codigo')
             ->select(
                 'p.id', 'p.codigo', 'p.puesto', 'p.sucursal_unidad',
-                'p.tipo_plaza', 'p.estado', 'p.cargo_id',
+                'p.tipo_plaza', 'p.cargo_id',
                 'c.nombre as cargo_nombre',
+                DB::raw("CASE WHEN e.id IS NOT NULL THEN 'ocupada' ELSE p.estado END AS estado"),
                 DB::raw("TRIM(COALESCE(e.nombres,'') || ' ' || COALESCE(e.apellidos,'')) AS ocupante_nombre")
             );
 
