@@ -964,62 +964,131 @@ class BrewLotesController extends Controller
 
     public function estadisticas(Request $request)
     {
-        $query = BrewLote::with(['receta:id,nombre,estilo', 'llenadoBotellas', 'llenadoBarriles'])
+        $query = BrewLote::with([
+                'receta:id,nombre,estilo',
+                'cocciones',
+                'filtracion',
+                'fermentacion',
+                'llenadoBotellas',
+                'llenadoBarriles',
+            ])
             ->orderBy('fecha_coccion', 'desc');
 
-        // ── Filtros ────────────────────────────────────────────────────────
-        if ($request->filled('desde')) {
-            $query->whereDate('fecha_coccion', '>=', $request->desde);
-        }
-        if ($request->filled('hasta')) {
-            $query->whereDate('fecha_coccion', '<=', $request->hasta);
-        }
-        if ($request->filled('estado')) {
-            $query->where('estado', $request->estado);
-        }
-        if ($request->filled('planta')) {
-            $query->where('planta', $request->planta);
-        }
+        if ($request->filled('desde'))  $query->whereDate('fecha_coccion', '>=', $request->desde);
+        if ($request->filled('hasta'))  $query->whereDate('fecha_coccion', '<=', $request->hasta);
+        if ($request->filled('estado')) $query->where('estado', $request->estado);
+        if ($request->filled('planta')) $query->where('planta',  $request->planta);
 
         $lotes = $query->get();
 
-        // Por cerveza
-        $porCerveza = $lotes->groupBy('receta.nombre')->map(function ($grupo, $nombre) {
-            $totalLotes  = $grupo->count();
-            $completados = $grupo->where('estado', 'completo')->count();
-            $volTotal = $grupo->sum(function ($l) {
-                $vb = ($l->llenadoBotellas->botellas_buenas ?? 0) * 0.330;
-                $vr = (($l->llenadoBarriles->barriles_6th ?? 0) * 19.8)
-                     + (($l->llenadoBarriles->barriles_half ?? 0) * 58.7);
-                return $vb + $vr;
-            });
-            return ['nombre' => $nombre ?? '—', 'totalLotes' => $totalLotes, 'completados' => $completados, 'volTotal' => round($volTotal, 2)];
-        })->sortByDesc('totalLotes')->values();
+        // ── Métricas por lote ──────────────────────────────────────────────
+        // Volúmenes guardados en Litros; 1 HL = 100 L
+        $lotes->each(function ($l) {
+            $volBrewL = $l->cocciones->sum('vol_postboil_real');
+            $volBbtL  = $l->filtracion?->vol_bbt_real;
 
-        // Por mes
-        $porMes = $lotes->groupBy(fn($l) => substr($l->fecha_coccion, 0, 7))
-            ->map(fn($g, $mes) => ['mes' => $mes, 'lotes' => $g->count()])
+            $l->_ef_filtro  = ($volBrewL > 0 && $volBbtL > 0)
+                ? round($volBbtL / $volBrewL, 4) : null;
+            $l->_vol_brew_hl = $volBrewL > 0 ? round($volBrewL / 100, 2) : null;
+            $l->_vol_bbt_hl  = $volBbtL  > 0 ? round($volBbtL  / 100, 2) : null;
+
+            $botBuenas = $l->llenadoBotellas?->botellas_buenas ?? 0;
+            $botRotas  = $l->llenadoBotellas?->botellas_rotas  ?? 0;
+            $totBot    = $botBuenas + $botRotas;
+            $l->_calidad_bot = $totBot > 0 ? round($botBuenas / $totBot, 4) : null;
+
+            // HL producidos: botellas (0.33 L/bot) + barriles
+            $botHL    = $botBuenas * 0.33 / 100;
+            $barrilHL = ($l->llenadoBarriles?->vol_total_barriles ?? 0) / 100;
+            $l->_vol_prod_hl = round($botHL + $barrilHL, 2);
+
+            // Días en fermentación (pitch → fecha filtracion)
+            $l->_dias_ferm = null;
+            if ($l->fermentacion?->fecha_pitch && $l->filtracion?->updated_at) {
+                $l->_dias_ferm = (int) \Carbon\Carbon::parse($l->fermentacion->fecha_pitch)
+                    ->diffInDays($l->filtracion->updated_at);
+            }
+        });
+
+        // ── KPIs globales ───────────────────────────────────────────────────
+        $conFiltro  = $lotes->filter(fn($l) => $l->_ef_filtro  !== null);
+        $conCalidad = $lotes->filter(fn($l) => $l->_calidad_bot !== null);
+        $conDias    = $lotes->filter(fn($l) => $l->_dias_ferm   !== null);
+
+        // ── Tendencia mensual ───────────────────────────────────────────────
+        $tendencia = $lotes->groupBy(fn($l) => substr($l->fecha_coccion ?? '', 0, 7))
+            ->map(function ($g, $mes) {
+                $cf = $g->filter(fn($l) => $l->_ef_filtro  !== null);
+                $cc = $g->filter(fn($l) => $l->_calidad_bot !== null);
+                return [
+                    'mes'          => $mes,
+                    'lotes'        => $g->count(),
+                    'vol_prod_hl'  => round($g->sum('_vol_prod_hl'), 1),
+                    'ef_filtro'    => $cf->count() ? round($cf->avg('_ef_filtro') * 100, 1) : null,
+                    'calidad_bot'  => $cc->count() ? round($cc->avg('_calidad_bot') * 100, 1) : null,
+                ];
+            })
             ->sortBy('mes')
             ->values();
 
-        // Estados actuales
+        // ── Por cerveza (enriquecido) ────────────────────────────────────────
+        $porCerveza = $lotes->groupBy('receta.nombre')->map(function ($g, $nombre) {
+            $cf = $g->filter(fn($l) => $l->_ef_filtro  !== null);
+            $cc = $g->filter(fn($l) => $l->_calidad_bot !== null);
+            return [
+                'nombre'      => $nombre ?? '—',
+                'totalLotes'  => $g->count(),
+                'completados' => $g->where('estado', 'completo')->count(),
+                'vol_prod_hl' => round($g->sum('_vol_prod_hl'), 1),
+                'ef_filtro'   => $cf->count() ? round($cf->avg('_ef_filtro') * 100, 1) : null,
+                'calidad_bot' => $cc->count() ? round($cc->avg('_calidad_bot') * 100, 1) : null,
+            ];
+        })->sortByDesc('vol_prod_hl')->values();
+
+        // ── Por mes (básico — retrocompat) ───────────────────────────────────
+        $porMes = $tendencia->map(fn($t) => ['mes' => $t['mes'], 'lotes' => $t['lotes']]);
+
+        // ── Estados ─────────────────────────────────────────────────────────
         $estados = $lotes->groupBy('estado')
             ->map(fn($g, $k) => ['estado' => $k, 'count' => $g->count()])
             ->values();
 
-        // Por planta
+        // ── Por planta ───────────────────────────────────────────────────────
         $porPlanta = $lotes->groupBy(fn($l) => $l->planta ?? 'sivar')
             ->map(fn($g, $k) => ['planta' => $k, 'count' => $g->count()])
             ->values();
 
+        // ── Últimos 15 lotes con eficiencias ────────────────────────────────
+        $resumenLotes = $lotes->take(15)->map(fn($l) => [
+            'codigo_lote'  => $l->codigo_lote,
+            'cerveza'      => $l->receta?->nombre ?? '—',
+            'fecha'        => $l->fecha_coccion,
+            'estado'       => $l->estado,
+            'vol_brew_hl'  => $l->_vol_brew_hl,
+            'vol_bbt_hl'   => $l->_vol_bbt_hl,
+            'ef_filtro'    => $l->_ef_filtro !== null ? round($l->_ef_filtro * 100, 1) : null,
+            'calidad_bot'  => $l->_calidad_bot !== null ? round($l->_calidad_bot * 100, 1) : null,
+            'vol_prod_hl'  => $l->_vol_prod_hl ?: null,
+            'dias_ferm'    => $l->_dias_ferm,
+        ])->values();
+
         return response()->json([
-            'total_lotes'      => $lotes->count(),
-            'en_proceso'       => $lotes->where('estado', '!=', 'completo')->count(),
-            'completados'      => $lotes->where('estado', 'completo')->count(),
-            'por_cerveza'      => $porCerveza,
-            'por_mes'          => $porMes,
-            'estados'          => $estados,
-            'por_planta'       => $porPlanta,
+            'total_lotes'         => $lotes->count(),
+            'en_proceso'          => $lotes->where('estado', '!=', 'completo')->count(),
+            'completados'         => $lotes->where('estado', 'completo')->count(),
+            'vol_total_hl'        => round($lotes->sum('_vol_prod_hl'), 1),
+            'ef_filtro_prom'      => $conFiltro->count()
+                                        ? round($conFiltro->avg('_ef_filtro') * 100, 1) : null,
+            'calidad_bot_prom'    => $conCalidad->count()
+                                        ? round($conCalidad->avg('_calidad_bot') * 100, 1) : null,
+            'dias_ferm_prom'      => $conDias->count()
+                                        ? round($conDias->avg('_dias_ferm'), 1) : null,
+            'por_cerveza'         => $porCerveza,
+            'por_mes'             => $porMes,
+            'tendencia'           => $tendencia,
+            'estados'             => $estados,
+            'por_planta'          => $porPlanta,
+            'resumen_lotes'       => $resumenLotes,
         ]);
     }
 }
