@@ -1035,29 +1035,50 @@ class BrewLotesController extends Controller
             $diasRegistrados = $l->fermSeguimiento->count();
             $l->_dias_ferm = $diasRegistrados > 0 ? $diasRegistrados : null;
 
-            // Eficiencia Barril: corridas → fallback vol_total_barriles / vol_bbt
-            $corrBarril = $l->llenadoBarrilesCorridas->whereNotNull('eficiencia');
-            if ($corrBarril->count()) {
-                $l->_ef_barril = round($corrBarril->avg('eficiencia'), 4);
-            } elseif (($l->llenadoBarriles?->vol_total_barriles ?? 0) > 0 && $volBbtL > 0) {
-                $efCalc = $l->llenadoBarriles->vol_total_barriles / $volBbtL;
-                $l->_ef_barril = round(min($efCalc, 1.0), 4);
-            } else {
-                $l->_ef_barril = null;
-            }
-
-            // Eficiencia Botella: corridas → fallback (botellas_buenas × 0.33 L) / vol_inicio
+            // Eficiencia Botella:
+            // 1. corridas con eficiencia guardada (fracción 0-1)
+            // 2. corridas sin eficiencia → usa bbt_ini - bbt_fin por corrida
+            // 3. legacy → usa (vol_inicio - vol_fin) = vol consumido para botellas
             $corrBot = $l->llenadoBotellasCorridas->whereNotNull('eficiencia');
             if ($corrBot->count()) {
                 $l->_ef_botella = round($corrBot->avg('eficiencia'), 4);
-            } elseif (
-                ($l->llenadoBotellas?->vol_inicio ?? 0) > 0 &&
-                ($l->llenadoBotellas?->botellas_buenas ?? 0) > 0
-            ) {
-                $efCalc = ($l->llenadoBotellas->botellas_buenas * 0.33) / $l->llenadoBotellas->vol_inicio;
-                $l->_ef_botella = round(min($efCalc, 1.0), 4);
             } else {
-                $l->_ef_botella = null;
+                $volConsBot = $l->llenadoBotellasCorridas
+                    ->filter(fn($c) => ($c->bbt_vol_inicio ?? 0) > ($c->bbt_vol_fin ?? 0))
+                    ->sum(fn($c) => $c->bbt_vol_inicio - $c->bbt_vol_fin);
+
+                if ($volConsBot <= 0 && ($l->llenadoBotellas?->vol_inicio ?? 0) > 0) {
+                    $volFin     = (float) ($l->llenadoBotellas->vol_fin ?? 0);
+                    $volConsBot = $volFin > 0
+                        ? ($l->llenadoBotellas->vol_inicio - $volFin)
+                        : $l->llenadoBotellas->vol_inicio;
+                }
+                $botBuenas = (int) ($l->llenadoBotellas?->botellas_buenas ?? 0);
+                $l->_ef_botella = ($volConsBot > 0 && $botBuenas > 0)
+                    ? round(min(($botBuenas * 0.33) / $volConsBot, 1.0), 4)
+                    : null;
+            }
+
+            // Eficiencia Barril:
+            // 1. corridas con eficiencia guardada (fracción 0-1)
+            // 2. corridas sin eficiencia → usa bbt_ini - bbt_fin por corrida
+            // 3. legacy → usa vol_fin de botellas (lo que quedó para barriles); sino vol_bbt_real
+            $corrBarril = $l->llenadoBarrilesCorridas->whereNotNull('eficiencia');
+            if ($corrBarril->count()) {
+                $l->_ef_barril = round($corrBarril->avg('eficiencia'), 4);
+            } else {
+                $volConsBar = $l->llenadoBarrilesCorridas
+                    ->filter(fn($c) => ($c->bbt_vol_inicio ?? 0) > ($c->bbt_vol_fin ?? 0))
+                    ->sum(fn($c) => $c->bbt_vol_inicio - $c->bbt_vol_fin);
+
+                if ($volConsBar <= 0) {
+                    $volFinBot  = (float) ($l->llenadoBotellas?->vol_fin ?? 0);
+                    $volConsBar = $volFinBot > 0 ? $volFinBot : $volBbtL;
+                }
+                $volTotBar = (float) ($l->llenadoBarriles?->vol_total_barriles ?? 0);
+                $l->_ef_barril = ($volConsBar > 0 && $volTotBar > 0)
+                    ? round(min($volTotBar / $volConsBar, 1.0), 4)
+                    : null;
             }
 
             // Eficiencia Planta: vol producido / vol brew (pérdidas totales)
@@ -1065,22 +1086,24 @@ class BrewLotesController extends Controller
                 ? round(($l->_vol_prod_hl * 100) / $volBrewL, 4) : null;
         });
 
-        // ── KPIs globales ───────────────────────────────────────────────────
-        $conFiltro  = $lotes->filter(fn($l) => $l->_ef_filtro  !== null);
+        // ── KPIs globales ─────────────────────────────────────────────────────
+        // Excluye lotes con datos de cocción incompletos (ef_filtro/planta >110%)
+        // para que los outliers no distorsionen el promedio del card
+        $conFiltro  = $lotes->filter(fn($l) => $l->_ef_filtro  !== null && $l->_ef_filtro  <= 1.1);
         $conCalidad = $lotes->filter(fn($l) => $l->_calidad_bot !== null);
         $conDias    = $lotes->filter(fn($l) => $l->_dias_ferm   !== null);
         $conBarril  = $lotes->filter(fn($l) => $l->_ef_barril   !== null);
         $conBotella = $lotes->filter(fn($l) => $l->_ef_botella  !== null);
-        $conPlanta  = $lotes->filter(fn($l) => $l->_ef_planta   !== null);
+        $conPlanta  = $lotes->filter(fn($l) => $l->_ef_planta   !== null && $l->_ef_planta  <= 1.1);
 
         // ── Tendencia mensual ───────────────────────────────────────────────
         $tendencia = $lotes->groupBy(fn($l) => substr($l->fecha_coccion ?? '', 0, 7))
             ->map(function ($g, $mes) {
-                $cf = $g->filter(fn($l) => $l->_ef_filtro  !== null);
-                $cc = $g->filter(fn($l) => $l->_calidad_bot !== null);
-                $cb = $g->filter(fn($l) => $l->_ef_barril  !== null);
+                $cf  = $g->filter(fn($l) => $l->_ef_filtro  !== null && $l->_ef_filtro  <= 1.1);
+                $cc  = $g->filter(fn($l) => $l->_calidad_bot !== null);
+                $cb  = $g->filter(fn($l) => $l->_ef_barril  !== null);
                 $cbt = $g->filter(fn($l) => $l->_ef_botella !== null);
-                $cp = $g->filter(fn($l) => $l->_ef_planta  !== null);
+                $cp  = $g->filter(fn($l) => $l->_ef_planta  !== null && $l->_ef_planta  <= 1.1);
                 return [
                     'mes'          => $mes,
                     'lotes'        => $g->count(),
@@ -1097,11 +1120,11 @@ class BrewLotesController extends Controller
 
         // ── Por cerveza (enriquecido) ────────────────────────────────────────
         $porCerveza = $lotes->groupBy('receta.nombre')->map(function ($g, $nombre) {
-            $cf  = $g->filter(fn($l) => $l->_ef_filtro  !== null);
+            $cf  = $g->filter(fn($l) => $l->_ef_filtro  !== null && $l->_ef_filtro  <= 1.1);
             $cc  = $g->filter(fn($l) => $l->_calidad_bot !== null);
             $cb  = $g->filter(fn($l) => $l->_ef_barril  !== null);
             $cbt = $g->filter(fn($l) => $l->_ef_botella !== null);
-            $cp  = $g->filter(fn($l) => $l->_ef_planta  !== null);
+            $cp  = $g->filter(fn($l) => $l->_ef_planta  !== null && $l->_ef_planta  <= 1.1);
             return [
                 'nombre'      => $nombre ?? '—',
                 'totalLotes'  => $g->count(),
