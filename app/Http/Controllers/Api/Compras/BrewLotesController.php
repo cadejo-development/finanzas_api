@@ -969,6 +969,7 @@ class BrewLotesController extends Controller
                 'cocciones',
                 'filtracion',
                 'fermentacion',
+                'fermSeguimiento',
                 'llenadoBotellas',
                 'llenadoBarriles',
             ])
@@ -1002,12 +1003,9 @@ class BrewLotesController extends Controller
             $barrilHL = ($l->llenadoBarriles?->vol_total_barriles ?? 0) / 100;
             $l->_vol_prod_hl = round($botHL + $barrilHL, 2);
 
-            // Días en fermentación (pitch → fecha filtracion)
-            $l->_dias_ferm = null;
-            if ($l->fermentacion?->fecha_pitch && $l->filtracion?->updated_at) {
-                $l->_dias_ferm = (int) \Carbon\Carbon::parse($l->fermentacion->fecha_pitch)
-                    ->diffInDays($l->filtracion->updated_at);
-            }
+            // Días en fermentación: conteo de días con registro en ferm_seguimiento
+            $diasRegistrados = $l->fermSeguimiento->count();
+            $l->_dias_ferm = $diasRegistrados > 0 ? $diasRegistrados : null;
         });
 
         // ── KPIs globales ───────────────────────────────────────────────────
