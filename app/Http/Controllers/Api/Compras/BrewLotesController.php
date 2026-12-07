@@ -628,6 +628,8 @@ class BrewLotesController extends Controller
             // ── Legado: registro único (backward compat) ───────────────────
             'botellas'                                 => 'nullable|array',
             'barriles'                                 => 'nullable|array',
+            // ── Control de flujo ───────────────────────────────────────────
+            'finalizar'                                => 'nullable|boolean',
         ]);
 
         DB::connection('compras')->transaction(function () use ($lote, $data) {
@@ -640,15 +642,25 @@ class BrewLotesController extends Controller
                 $firstFecha = null; $firstVolInicio = null; $lastVolFin = null;
 
                 foreach ($data['botellas_corridas'] as $i => $corrida) {
+                    $bbtIni   = isset($corrida['bbt_vol_inicio']) ? (float) $corrida['bbt_vol_inicio'] : null;
+                    $bbtFin   = isset($corrida['bbt_vol_fin'])    ? (float) $corrida['bbt_vol_fin']    : null;
+                    $buenas   = (int) ($corrida['botellas_buenas'] ?? 0);
+                    $volUtil  = ($bbtIni !== null && $bbtFin !== null && $bbtIni > $bbtFin) ? round($bbtIni - $bbtFin, 2) : null;
+                    $efBot    = ($volUtil !== null && $volUtil > 0 && $buenas > 0)
+                                ? round(($buenas * 0.33) / $volUtil, 4) : null;
+
                     $lote->llenadoBotellasCorridas()->create(array_merge(
                         collect($corrida)->only([
                             'fecha', 'bbt_vol_inicio', 'bbt_vol_fin',
                             'botellas_peracético',
                             'botellas_buenas', 'bajo_nivel', 'derrame',
-                            'vol_llenado_l', 'eficiencia', 'cajas',
-                            'fg_real', 'co2_vol', 'notas',
+                            'cajas', 'fg_real', 'co2_vol', 'notas',
                         ])->toArray(),
-                        ['numero_corrida' => $i + 1]
+                        [
+                            'numero_corrida' => $i + 1,
+                            'vol_llenado_l'  => $volUtil,
+                            'eficiencia'     => $efBot,
+                        ]
                     ));
                     $totalBuenas += (int) ($corrida['botellas_buenas'] ?? 0);
                     if ($i === 0) {
@@ -686,13 +698,25 @@ class BrewLotesController extends Controller
                 $firstFg = null; $firstPsi = null;
 
                 foreach ($data['barriles_corridas'] as $i => $corrida) {
+                    $bbtIni  = isset($corrida['bbt_vol_inicio']) ? (float) $corrida['bbt_vol_inicio'] : null;
+                    $bbtFin  = isset($corrida['bbt_vol_fin'])    ? (float) $corrida['bbt_vol_fin']    : null;
+                    $b6th    = (int) ($corrida['barriles_6th']  ?? 0);
+                    $bHalf   = (int) ($corrida['barriles_half'] ?? 0);
+                    $volLlen = ($b6th > 0 || $bHalf > 0) ? round($b6th * 19.8 + $bHalf * 58.7, 2) : null;
+                    $volUtil = ($bbtIni !== null && $bbtFin !== null && $bbtIni > $bbtFin) ? round($bbtIni - $bbtFin, 2) : null;
+                    $efBar   = ($volUtil !== null && $volUtil > 0 && $volLlen !== null && $volLlen > 0)
+                                ? round($volLlen / $volUtil, 4) : null;
+
                     $lote->llenadoBarrilesCorridas()->create(array_merge(
                         collect($corrida)->only([
                             'fecha', 'bbt_vol_inicio', 'bbt_vol_fin',
                             'barriles_6th', 'barriles_half', 'derrame',
-                            'eficiencia', 'fg_real', 'co2_psi', 'notas',
+                            'fg_real', 'co2_psi', 'notas',
                         ])->toArray(),
-                        ['numero_corrida' => $i + 1]
+                        [
+                            'numero_corrida' => $i + 1,
+                            'eficiencia'     => $efBar,
+                        ]
                     ));
                     $totalSixth += (int) ($corrida['barriles_6th'] ?? 0);
                     $totalHalf  += (int) ($corrida['barriles_half'] ?? 0);
@@ -722,7 +746,9 @@ class BrewLotesController extends Controller
                 );
             }
 
-            $lote->update(['estado' => 'completo']);
+            if ($data['finalizar'] ?? false) {
+                $lote->update(['estado' => 'completo']);
+            }
         });
 
         return response()->json(['ok' => true]);
