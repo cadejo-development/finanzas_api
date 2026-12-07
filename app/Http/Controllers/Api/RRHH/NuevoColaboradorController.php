@@ -212,37 +212,70 @@ class NuevoColaboradorController extends RRHHBaseController
                 'prueba_fecha_fin'      => 'nullable|date|after_or_equal:prueba_fecha_inicio',
             ]);
 
-            // ── 1. Validar unicidad de código ──────────────────────────────
+            // ── 1. Validaciones de unicidad (antes de abrir transacciones) ─
+            $errores = [];
+
             if (DB::connection('pgsql')->table('empleados')->where('codigo', $data['codigo'])->exists()) {
-                return response()->json([
-                    'message' => 'El código de empleado ya está en uso.',
-                    'errors'  => ['codigo' => ['Ya existe un empleado con ese código.']],
-                ], 422);
+                $errores['codigo'] = ['Ya existe un empleado con ese código.'];
             }
 
-            // Validar email único si se proporciona
             if (!empty($data['email'])) {
                 $emailLower = strtolower(trim($data['email']));
-                if (DB::connection('pgsql')->table('empleados')->whereRaw("LOWER(email) = ?", [$emailLower])->exists()) {
-                    return response()->json([
-                        'message' => 'El correo electrónico ya está registrado en otro empleado.',
-                        'errors'  => ['email' => ['Este correo ya existe en el sistema.']],
-                    ], 422);
+                if (DB::connection('pgsql')->table('empleados')->whereRaw('LOWER(email) = ?', [$emailLower])->exists()) {
+                    $errores['email'] = ['Este correo ya está registrado en otro colaborador.'];
                 }
+            }
+
+            foreach (['dui_numero' => 'dui', 'nit_numero' => 'nit', 'isss_numero' => 'isss'] as $field => $tipo) {
+                if (!empty($data[$field])) {
+                    $existe = DB::connection('rrhh')->table('expediente_documentos')
+                        ->where('tipo', $tipo)->where('numero', $data[$field])->exists();
+                    if ($existe) {
+                        $label = strtoupper($tipo);
+                        $errores[$field] = ["El número de {$label} ya está registrado en otro colaborador."];
+                    }
+                }
+            }
+
+            if (!empty($errores)) {
+                return response()->json([
+                    'message' => 'Algunos datos ya existen en el sistema.',
+                    'errors'  => $errores,
+                ], 422);
             }
 
             $audUsuario = $request->user()?->email;
             $ahora      = now();
+            $nombre     = trim("{$data['nombres']} {$data['apellidos']}");
+            $emailLower = !empty($data['email']) ? strtolower(trim($data['email'])) : null;
+
+            // Pre-cargar datos que necesitamos de ambas DBs antes de las transacciones
+            $cargoNombre    = $data['cargo_id']
+                ? DB::connection('pgsql')->table('cargos')->where('id', $data['cargo_id'])->value('nombre')
+                : null;
+            $sucursalNombre = $data['sucursal_id']
+                ? DB::connection('pgsql')->table('sucursales')->where('id', $data['sucursal_id'])->value('nombre')
+                : null;
+            $tipoContrato   = !empty($data['tipo_contrato_id'])
+                ? DB::connection('rrhh')->table('tipos_contrato')->where('id', $data['tipo_contrato_id'])->first()
+                : null;
+
+            $esTemporal         = $tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP');
+            $tienePeriodoPrueba = ($data['tiene_periodo_prueba'] ?? false) && !$esTemporal;
 
             // ── 2-7. Todo en transacción para evitar registros parciales ───
-            [$empleadoId, $cuentaCreada, $bienvenidaMail] = DB::connection('pgsql')->transaction(function () use ($data, $audUsuario, $ahora, $request) {
+            [$empleadoId, $cuentaCreada, $bienvenidaMail] = DB::connection('pgsql')->transaction(function () use (
+                $data, $audUsuario, $ahora, $request,
+                $nombre, $emailLower, $cargoNombre, $sucursalNombre,
+                $tipoContrato, $esTemporal, $tienePeriodoPrueba
+            ) {
 
             // ── 2. Crear empleado en core_db ───────────────────────────────
             $empleadoId = DB::connection('pgsql')->table('empleados')->insertGetId([
                 'codigo'          => $data['codigo'],
                 'nombres'         => $data['nombres'],
                 'apellidos'       => $data['apellidos'],
-                'email'           => !empty($data['email']) ? strtolower(trim($data['email'])) : null,
+                'email'           => $emailLower,
                 'cargo_id'        => $data['cargo_id'] ?? null,
                 'sucursal_id'     => $data['sucursal_id'] ?? null,
                 'departamento_id' => $data['departamento_id'] ?? null,
@@ -257,7 +290,37 @@ class NuevoColaboradorController extends RRHHBaseController
                 'updated_at'      => $ahora,
             ]);
 
-            // ── 3. Datos personales ────────────────────────────────────────
+            // ── 3-6. Operaciones rrhh (con copia de empleado para satisfacer FKs) ──
+            DB::connection('rrhh')->transaction(function () use (
+                $data, $empleadoId, $audUsuario, $ahora, $request,
+                $nombre, $emailLower, $cargoNombre, $sucursalNombre,
+                $tipoContrato, $esTemporal, $tienePeriodoPrueba
+            ) {
+
+            // ── 3. Replicar empleado en rrhh_db (lo necesitan expediente + contratos) ─
+            DB::connection('rrhh')->table('empleados')->insert([
+                'id'             => $empleadoId,
+                'codigo'         => $data['codigo'],
+                'nombres'        => $data['nombres'],
+                'apellidos'      => $data['apellidos'],
+                'email'          => $emailLower,
+                'cargo_id'       => $data['cargo_id'] ?? null,
+                'sucursal_id'    => $data['sucursal_id'] ?? null,
+                'departamento_id'=> $data['departamento_id'] ?? null,
+                'salario_base'   => $data['salario_base'],
+                'fecha_ingreso'  => $data['fecha_ingreso'],
+                'activo'         => true,
+                'aud_usuario'    => $audUsuario,
+                'created_at'     => $ahora,
+                'updated_at'     => $ahora,
+            ]);
+            // Avanzar la secuencia para evitar conflictos futuros
+            DB::connection('rrhh')->statement(
+                "SELECT setval(pg_get_serial_sequence('empleados','id'), GREATEST(nextval(pg_get_serial_sequence('empleados','id'))-1, ?))",
+                [$empleadoId]
+            );
+
+            // ── 4. Datos personales ────────────────────────────────────────
             $datosPersonales = array_filter([
                 'fecha_nacimiento' => $data['fecha_nacimiento'] ?? null,
                 'genero'           => $data['genero'] ?? null,
@@ -279,7 +342,7 @@ class NuevoColaboradorController extends RRHHBaseController
                 ]));
             }
 
-            // ── 4. Documentos ──────────────────────────────────────────────
+            // ── 5. Documentos ──────────────────────────────────────────────
             $docs = [
                 ['tipo' => 'dui',  'numero' => $data['dui_numero']  ?? null, 'entidad' => null],
                 ['tipo' => 'nit',  'numero' => $data['nit_numero']  ?? null, 'entidad' => null],
@@ -297,11 +360,8 @@ class NuevoColaboradorController extends RRHHBaseController
                 }
             }
 
-            // ── 5. Contrato + ingreso_personal + periodos_prueba (rrhh) ───
-            DB::connection('rrhh')->transaction(function () use ($data, $empleadoId, $audUsuario, $ahora, $request) {
-
+            // ── 6. Contrato ────────────────────────────────────────────────
             if (!empty($data['tipo_contrato_id'])) {
-                $nombre = trim("{$data['nombres']} {$data['apellidos']}");
                 DB::connection('rrhh')->table('contratos_empleado')->insert([
                     'empleado_id'      => $empleadoId,
                     'empleado_nombre'  => $nombre,
@@ -315,23 +375,8 @@ class NuevoColaboradorController extends RRHHBaseController
                 ]);
             }
 
-            // ── 6. Ingreso de Personal ─────────────────────────────────────
-            $tipoContrato = !empty($data['tipo_contrato_id'])
-                ? DB::connection('rrhh')->table('tipos_contrato')->where('id', $data['tipo_contrato_id'])->first()
-                : null;
-
-            $esTemporal         = $tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP');
-            $tienePeriodoPrueba = ($data['tiene_periodo_prueba'] ?? false) && !$esTemporal;
-
+            // ── 7. Ingreso de Personal + Período de Prueba ─────────────────
             if ($esTemporal || $tienePeriodoPrueba) {
-                $nombre         = trim("{$data['nombres']} {$data['apellidos']}");
-                $cargoNombre    = $data['cargo_id']
-                    ? DB::connection('pgsql')->table('cargos')->where('id', $data['cargo_id'])->value('nombre')
-                    : null;
-                $sucursalNombre = $data['sucursal_id']
-                    ? DB::connection('pgsql')->table('sucursales')->where('id', $data['sucursal_id'])->value('nombre')
-                    : null;
-
                 $ingreso = IngresoPersonal::create([
                     'empleado_id'       => $empleadoId,
                     'registrado_por_id' => $request->user()?->id,
@@ -357,7 +402,7 @@ class NuevoColaboradorController extends RRHHBaseController
 
             }); // fin rrhh transaction
 
-            // ── 5b. Tipo de planilla ───────────────────────────────────────
+            // ── 8. Tipo de planilla (pgsql) ────────────────────────────────
             if (!empty($data['tipo_planilla_id'])) {
                 DB::connection('pgsql')->table('empleado_tipo_planilla')->insertOrIgnore([
                     'empleado_id'      => $empleadoId,
@@ -369,56 +414,41 @@ class NuevoColaboradorController extends RRHHBaseController
                 ]);
             }
 
-            // ── 5c. Plaza PLTEMP para contratos temporales ─────────────────
-            // Si se seleccionó un tipo de contrato temporal y no hay plaza asignada,
-            // se crea automáticamente una plaza temporal con código PLTEMPmmYY.
-            if (!empty($data['tipo_contrato_id']) && empty($data['plaza_id'])) {
-                $tipoContrato = DB::connection('rrhh')
-                    ->table('tipos_contrato')
-                    ->where('id', $data['tipo_contrato_id'])
-                    ->first();
+            // ── 9. Plaza PLTEMP para contratos temporales (pgsql) ──────────
+            if ($esTemporal && empty($data['plaza_id'])) {
+                $mes         = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('m');
+                $anio        = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('y');
+                $base        = 'PLTEMP' . $mes . $anio;
+                $existe      = DB::connection('pgsql')->table('plazas')->where('codigo', 'like', $base . '%')->count();
+                $codigoPlaza = $existe === 0 ? $base : $base . '-' . str_pad($existe + 1, 3, '0', STR_PAD_LEFT);
 
-                if ($tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP')) {
-                    $mes    = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('m');
-                    $anio   = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('y');
-                    $base   = 'PLTEMP' . $mes . $anio;
-                    $existe = DB::connection('pgsql')->table('plazas')
-                        ->where('codigo', 'like', $base . '%')->count();
-                    $codigoPlaza = $existe === 0 ? $base : $base . '-' . str_pad($existe + 1, 3, '0', STR_PAD_LEFT);
+                $plazaId = DB::connection('pgsql')->table('plazas')->insertGetId([
+                    'cargo_id'        => $data['cargo_id'] ?? null,
+                    'departamento_id' => $data['departamento_id'] ?? null,
+                    'codigo'          => $codigoPlaza,
+                    'activo'          => true,
+                    'puesto'          => $cargoNombre ?? '',
+                    'sucursal_unidad' => $sucursalNombre ?? '',
+                    'estado'          => 'ocupada',
+                    'tipo_plaza'      => 'temporal',
+                    'fecha_creacion'  => $data['fecha_ingreso'],
+                    'fecha_ocupacion' => $data['fecha_ingreso'],
+                    'fecha_liberacion'=> $data['fecha_fin_contrato'] ?? null,
+                    'aud_usuario'     => $audUsuario,
+                    'created_at'      => $ahora,
+                    'updated_at'      => $ahora,
+                ]);
 
-                    $plazaId = DB::connection('pgsql')->table('plazas')->insertGetId([
-                        'cargo_id'          => $data['cargo_id'] ?? null,
-                        'departamento_id'   => $data['departamento_id'] ?? null,
-                        'codigo'            => $codigoPlaza,
-                        'activo'            => true,
-                        'puesto'            => DB::connection('pgsql')
-                            ->table('cargos')->where('id', $data['cargo_id'])->value('nombre') ?? '',
-                        'sucursal_unidad'   => DB::connection('pgsql')
-                            ->table('sucursales')->where('id', $data['sucursal_id'])->value('nombre') ?? '',
-                        'estado'            => 'ocupada',
-                        'tipo_plaza'        => 'temporal',
-                        'fecha_creacion'    => $data['fecha_ingreso'],
-                        'fecha_ocupacion'   => $data['fecha_ingreso'],
-                        'fecha_liberacion'  => $data['fecha_fin_contrato'] ?? null,
-                        'aud_usuario'       => $audUsuario,
-                        'created_at'        => $ahora,
-                        'updated_at'        => $ahora,
-                    ]);
-
-                    // Asignar la plaza creada al empleado
-                    DB::connection('pgsql')->table('empleados')
-                        ->where('id', $empleadoId)
-                        ->update(['plaza_id' => $plazaId, 'updated_at' => $ahora]);
-                }
+                DB::connection('pgsql')->table('empleados')
+                    ->where('id', $empleadoId)
+                    ->update(['plaza_id' => $plazaId, 'updated_at' => $ahora]);
             }
 
-            // ── 7. Cuenta de usuario (dentro de la transacción pgsql) ─────
-            $cuentaCreada = false;
+            // ── 10. Cuenta de usuario (pgsql) ──────────────────────────────
+            $cuentaCreada   = false;
             $bienvenidaMail = null;
-            if (($data['crear_cuenta'] ?? false) && !empty($data['email'])) {
-                $emailLower      = strtolower(trim($data['email']));
+            if (($data['crear_cuenta'] ?? false) && $emailLower) {
                 $defaultPassword = env('DEFAULT_EMPLOYEE_PASSWORD', 'C@dejo2026');
-                $nombre          = trim("{$data['nombres']} {$data['apellidos']}");
 
                 $userExistente = DB::connection('pgsql')
                     ->table('users')->whereRaw('LOWER(email) = ?', [$emailLower])->first();
