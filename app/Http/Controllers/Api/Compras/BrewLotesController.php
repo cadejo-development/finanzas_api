@@ -972,6 +972,8 @@ class BrewLotesController extends Controller
                 'fermSeguimiento',
                 'llenadoBotellas',
                 'llenadoBarriles',
+                'llenadoBotellasCorridas',
+                'llenadoBarrilesCorridas',
             ])
             ->orderBy('fecha_coccion', 'desc');
 
@@ -1006,24 +1008,47 @@ class BrewLotesController extends Controller
             // Días en fermentación: conteo de días con registro en ferm_seguimiento
             $diasRegistrados = $l->fermSeguimiento->count();
             $l->_dias_ferm = $diasRegistrados > 0 ? $diasRegistrados : null;
+
+            // Eficiencia Barril: promedio del campo eficiencia en corridas de barriles
+            $corrBarril = $l->llenadoBarrilesCorridas->whereNotNull('eficiencia');
+            $l->_ef_barril = $corrBarril->count()
+                ? round($corrBarril->avg('eficiencia'), 4) : null;
+
+            // Eficiencia Botella: promedio del campo eficiencia en corridas de botellas
+            $corrBot = $l->llenadoBotellasCorridas->whereNotNull('eficiencia');
+            $l->_ef_botella = $corrBot->count()
+                ? round($corrBot->avg('eficiencia'), 4) : null;
+
+            // Eficiencia Planta: vol producido / vol brew (pérdidas totales)
+            $l->_ef_planta = ($volBrewL > 0 && $l->_vol_prod_hl > 0)
+                ? round(($l->_vol_prod_hl * 100) / $volBrewL, 4) : null;
         });
 
         // ── KPIs globales ───────────────────────────────────────────────────
         $conFiltro  = $lotes->filter(fn($l) => $l->_ef_filtro  !== null);
         $conCalidad = $lotes->filter(fn($l) => $l->_calidad_bot !== null);
         $conDias    = $lotes->filter(fn($l) => $l->_dias_ferm   !== null);
+        $conBarril  = $lotes->filter(fn($l) => $l->_ef_barril   !== null);
+        $conBotella = $lotes->filter(fn($l) => $l->_ef_botella  !== null);
+        $conPlanta  = $lotes->filter(fn($l) => $l->_ef_planta   !== null);
 
         // ── Tendencia mensual ───────────────────────────────────────────────
         $tendencia = $lotes->groupBy(fn($l) => substr($l->fecha_coccion ?? '', 0, 7))
             ->map(function ($g, $mes) {
                 $cf = $g->filter(fn($l) => $l->_ef_filtro  !== null);
                 $cc = $g->filter(fn($l) => $l->_calidad_bot !== null);
+                $cb = $g->filter(fn($l) => $l->_ef_barril  !== null);
+                $cbt = $g->filter(fn($l) => $l->_ef_botella !== null);
+                $cp = $g->filter(fn($l) => $l->_ef_planta  !== null);
                 return [
                     'mes'          => $mes,
                     'lotes'        => $g->count(),
                     'vol_prod_hl'  => round($g->sum('_vol_prod_hl'), 1),
-                    'ef_filtro'    => $cf->count() ? round($cf->avg('_ef_filtro') * 100, 1) : null,
-                    'calidad_bot'  => $cc->count() ? round($cc->avg('_calidad_bot') * 100, 1) : null,
+                    'ef_filtro'    => $cf->count()  ? round($cf->avg('_ef_filtro')  * 100, 1) : null,
+                    'ef_barril'    => $cb->count()  ? round($cb->avg('_ef_barril')  * 100, 1) : null,
+                    'ef_botella'   => $cbt->count() ? round($cbt->avg('_ef_botella') * 100, 1) : null,
+                    'ef_planta'    => $cp->count()  ? round($cp->avg('_ef_planta')  * 100, 1) : null,
+                    'calidad_bot'  => $cc->count()  ? round($cc->avg('_calidad_bot') * 100, 1) : null,
                 ];
             })
             ->sortBy('mes')
@@ -1031,15 +1056,21 @@ class BrewLotesController extends Controller
 
         // ── Por cerveza (enriquecido) ────────────────────────────────────────
         $porCerveza = $lotes->groupBy('receta.nombre')->map(function ($g, $nombre) {
-            $cf = $g->filter(fn($l) => $l->_ef_filtro  !== null);
-            $cc = $g->filter(fn($l) => $l->_calidad_bot !== null);
+            $cf  = $g->filter(fn($l) => $l->_ef_filtro  !== null);
+            $cc  = $g->filter(fn($l) => $l->_calidad_bot !== null);
+            $cb  = $g->filter(fn($l) => $l->_ef_barril  !== null);
+            $cbt = $g->filter(fn($l) => $l->_ef_botella !== null);
+            $cp  = $g->filter(fn($l) => $l->_ef_planta  !== null);
             return [
                 'nombre'      => $nombre ?? '—',
                 'totalLotes'  => $g->count(),
                 'completados' => $g->where('estado', 'completo')->count(),
                 'vol_prod_hl' => round($g->sum('_vol_prod_hl'), 1),
-                'ef_filtro'   => $cf->count() ? round($cf->avg('_ef_filtro') * 100, 1) : null,
-                'calidad_bot' => $cc->count() ? round($cc->avg('_calidad_bot') * 100, 1) : null,
+                'ef_filtro'   => $cf->count()  ? round($cf->avg('_ef_filtro')  * 100, 1) : null,
+                'ef_barril'   => $cb->count()  ? round($cb->avg('_ef_barril')  * 100, 1) : null,
+                'ef_botella'  => $cbt->count() ? round($cbt->avg('_ef_botella') * 100, 1) : null,
+                'ef_planta'   => $cp->count()  ? round($cp->avg('_ef_planta')  * 100, 1) : null,
+                'calidad_bot' => $cc->count()  ? round($cc->avg('_calidad_bot') * 100, 1) : null,
             ];
         })->sortByDesc('vol_prod_hl')->values();
 
@@ -1064,7 +1095,10 @@ class BrewLotesController extends Controller
             'estado'       => $l->estado,
             'vol_brew_hl'  => $l->_vol_brew_hl,
             'vol_bbt_hl'   => $l->_vol_bbt_hl,
-            'ef_filtro'    => $l->_ef_filtro !== null ? round($l->_ef_filtro * 100, 1) : null,
+            'ef_filtro'    => $l->_ef_filtro  !== null ? round($l->_ef_filtro  * 100, 1) : null,
+            'ef_barril'    => $l->_ef_barril  !== null ? round($l->_ef_barril  * 100, 1) : null,
+            'ef_botella'   => $l->_ef_botella !== null ? round($l->_ef_botella * 100, 1) : null,
+            'ef_planta'    => $l->_ef_planta  !== null ? round($l->_ef_planta  * 100, 1) : null,
             'calidad_bot'  => $l->_calidad_bot !== null ? round($l->_calidad_bot * 100, 1) : null,
             'vol_prod_hl'  => $l->_vol_prod_hl ?: null,
             'dias_ferm'    => $l->_dias_ferm,
@@ -1076,7 +1110,13 @@ class BrewLotesController extends Controller
             'completados'         => $lotes->where('estado', 'completo')->count(),
             'vol_total_hl'        => round($lotes->sum('_vol_prod_hl'), 1),
             'ef_filtro_prom'      => $conFiltro->count()
-                                        ? round($conFiltro->avg('_ef_filtro') * 100, 1) : null,
+                                        ? round($conFiltro->avg('_ef_filtro')  * 100, 1) : null,
+            'ef_barril_prom'      => $conBarril->count()
+                                        ? round($conBarril->avg('_ef_barril')  * 100, 1) : null,
+            'ef_botella_prom'     => $conBotella->count()
+                                        ? round($conBotella->avg('_ef_botella') * 100, 1) : null,
+            'ef_planta_prom'      => $conPlanta->count()
+                                        ? round($conPlanta->avg('_ef_planta')  * 100, 1) : null,
             'calidad_bot_prom'    => $conCalidad->count()
                                         ? round($conCalidad->avg('_calidad_bot') * 100, 1) : null,
             'dias_ferm_prom'      => $conDias->count()
