@@ -234,6 +234,9 @@ class NuevoColaboradorController extends RRHHBaseController
             $audUsuario = $request->user()?->email;
             $ahora      = now();
 
+            // ── 2-7. Todo en transacción para evitar registros parciales ───
+            [$empleadoId, $cuentaCreada, $bienvenidaMail] = DB::connection('pgsql')->transaction(function () use ($data, $audUsuario, $ahora, $request) {
+
             // ── 2. Crear empleado en core_db ───────────────────────────────
             $empleadoId = DB::connection('pgsql')->table('empleados')->insertGetId([
                 'codigo'          => $data['codigo'],
@@ -294,7 +297,9 @@ class NuevoColaboradorController extends RRHHBaseController
                 }
             }
 
-            // ── 5. Contrato inicial ────────────────────────────────────────
+            // ── 5. Contrato + ingreso_personal + periodos_prueba (rrhh) ───
+            DB::connection('rrhh')->transaction(function () use ($data, $empleadoId, $audUsuario, $ahora, $request) {
+
             if (!empty($data['tipo_contrato_id'])) {
                 $nombre = trim("{$data['nombres']} {$data['apellidos']}");
                 DB::connection('rrhh')->table('contratos_empleado')->insert([
@@ -309,6 +314,48 @@ class NuevoColaboradorController extends RRHHBaseController
                     'updated_at'       => $ahora,
                 ]);
             }
+
+            // ── 6. Ingreso de Personal ─────────────────────────────────────
+            $tipoContrato = !empty($data['tipo_contrato_id'])
+                ? DB::connection('rrhh')->table('tipos_contrato')->where('id', $data['tipo_contrato_id'])->first()
+                : null;
+
+            $esTemporal         = $tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP');
+            $tienePeriodoPrueba = ($data['tiene_periodo_prueba'] ?? false) && !$esTemporal;
+
+            if ($esTemporal || $tienePeriodoPrueba) {
+                $nombre         = trim("{$data['nombres']} {$data['apellidos']}");
+                $cargoNombre    = $data['cargo_id']
+                    ? DB::connection('pgsql')->table('cargos')->where('id', $data['cargo_id'])->value('nombre')
+                    : null;
+                $sucursalNombre = $data['sucursal_id']
+                    ? DB::connection('pgsql')->table('sucursales')->where('id', $data['sucursal_id'])->value('nombre')
+                    : null;
+
+                $ingreso = IngresoPersonal::create([
+                    'empleado_id'       => $empleadoId,
+                    'registrado_por_id' => $request->user()?->id,
+                    'empleado_nombre'   => $nombre,
+                    'cargo_nombre'      => $cargoNombre,
+                    'sucursal_nombre'   => $sucursalNombre,
+                    'fecha_ingreso'     => $data['fecha_ingreso'],
+                    'confirmacion'      => 'pendiente',
+                    'aud_usuario'       => $audUsuario,
+                ]);
+
+                if ($tienePeriodoPrueba && !empty($data['prueba_fecha_inicio'])) {
+                    PeriodoPrueba::create([
+                        'ingreso_id'         => $ingreso->id,
+                        'empleado_id'        => $empleadoId,
+                        'fecha_inicio'       => $data['prueba_fecha_inicio'],
+                        'fecha_fin_estimada' => $data['prueba_fecha_fin'] ?? null,
+                        'estado'             => 'en_prueba',
+                        'aud_usuario'        => $audUsuario,
+                    ]);
+                }
+            }
+
+            }); // fin rrhh transaction
 
             // ── 5b. Tipo de planilla ───────────────────────────────────────
             if (!empty($data['tipo_planilla_id'])) {
@@ -365,60 +412,18 @@ class NuevoColaboradorController extends RRHHBaseController
                 }
             }
 
-            // ── 6. Ingreso de Personal (temporales + indefinidos con período de prueba) ──
-            $tipoContrato = !empty($data['tipo_contrato_id'])
-                ? DB::connection('rrhh')->table('tipos_contrato')->where('id', $data['tipo_contrato_id'])->first()
-                : null;
-
-            $esTemporal        = $tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP');
-            $tienePeriodoPrueba = ($data['tiene_periodo_prueba'] ?? false) && !$esTemporal;
-
-            if ($esTemporal || $tienePeriodoPrueba) {
-                $nombre          = trim("{$data['nombres']} {$data['apellidos']}");
-                $cargoNombre     = $data['cargo_id']
-                    ? DB::connection('pgsql')->table('cargos')->where('id', $data['cargo_id'])->value('nombre')
-                    : null;
-                $sucursalNombre  = $data['sucursal_id']
-                    ? DB::connection('pgsql')->table('sucursales')->where('id', $data['sucursal_id'])->value('nombre')
-                    : null;
-
-                $ingreso = IngresoPersonal::create([
-                    'empleado_id'      => $empleadoId,
-                    'registrado_por_id'=> $request->user()?->id,
-                    'empleado_nombre'  => $nombre,
-                    'cargo_nombre'     => $cargoNombre,
-                    'sucursal_nombre'  => $sucursalNombre,
-                    'fecha_ingreso'    => $data['fecha_ingreso'],
-                    'confirmacion'     => 'pendiente',
-                    'aud_usuario'      => $audUsuario,
-                ]);
-
-                // Si es indefinido con período de prueba, crear el registro de prueba
-                if ($tienePeriodoPrueba && !empty($data['prueba_fecha_inicio'])) {
-                    PeriodoPrueba::create([
-                        'ingreso_id'       => $ingreso->id,
-                        'empleado_id'      => $empleadoId,
-                        'fecha_inicio'     => $data['prueba_fecha_inicio'],
-                        'fecha_fin_estimada' => $data['prueba_fecha_fin'] ?? null,
-                        'estado'           => 'en_prueba',
-                        'aud_usuario'      => $audUsuario,
-                    ]);
-                }
-            }
-
-            // ── 7. Cuenta de usuario + email de bienvenida ─────────────────
+            // ── 7. Cuenta de usuario (dentro de la transacción pgsql) ─────
             $cuentaCreada = false;
+            $bienvenidaMail = null;
             if (($data['crear_cuenta'] ?? false) && !empty($data['email'])) {
                 $emailLower      = strtolower(trim($data['email']));
                 $defaultPassword = env('DEFAULT_EMPLOYEE_PASSWORD', 'C@dejo2026');
                 $nombre          = trim("{$data['nombres']} {$data['apellidos']}");
 
-                // Verificar que el email no exista ya en users
                 $userExistente = DB::connection('pgsql')
                     ->table('users')->whereRaw('LOWER(email) = ?', [$emailLower])->first();
 
                 if ($userExistente) {
-                    // Solo vincular
                     DB::connection('pgsql')->table('empleados')
                         ->where('id', $empleadoId)
                         ->update(['user_id' => $userExistente->id, 'updated_at' => $ahora]);
@@ -446,20 +451,27 @@ class NuevoColaboradorController extends RRHHBaseController
                         ->where('id', $empleadoId)
                         ->update(['user_id' => $userId, 'updated_at' => $ahora]);
 
-                    $cuentaCreada = true;
+                    $cuentaCreada   = true;
+                    $bienvenidaMail = compact('nombre', 'emailLower', 'defaultPassword');
+                }
+            }
 
-                    try {
-                        $portal = rtrim(config('app.frontend_rrhh_url', 'https://portal.cervezacadejo.com'), '/');
-                        Mail::to($emailLower)->send(new BienvenidaEmpleadoMail(
-                            nombreEmpleado:   $nombre,
-                            emailEmpleado:    $emailLower,
-                            passwordTemporal: $defaultPassword,
-                            portalUrl:        $portal,
-                        ));
-                    } catch (\Throwable $e) {
-                        // No fallar si el correo falla — solo logear
-                        \Log::warning("Bienvenida no enviada a {$emailLower}: " . $e->getMessage());
-                    }
+            return [$empleadoId, $cuentaCreada, $bienvenidaMail];
+
+            }); // fin pgsql transaction
+
+            // Email de bienvenida fuera de la transacción (no debe bloquearla)
+            if ($bienvenidaMail) {
+                try {
+                    $portal = rtrim(config('app.frontend_rrhh_url', 'https://portal.cervezacadejo.com'), '/');
+                    Mail::to($bienvenidaMail['emailLower'])->send(new BienvenidaEmpleadoMail(
+                        nombreEmpleado:   $bienvenidaMail['nombre'],
+                        emailEmpleado:    $bienvenidaMail['emailLower'],
+                        passwordTemporal: $bienvenidaMail['defaultPassword'],
+                        portalUrl:        $portal,
+                    ));
+                } catch (\Throwable $e) {
+                    \Log::warning("Bienvenida no enviada a {$bienvenidaMail['emailLower']}: " . $e->getMessage());
                 }
             }
 
