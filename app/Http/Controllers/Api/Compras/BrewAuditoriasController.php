@@ -118,7 +118,8 @@ class BrewAuditoriasController extends Controller
     public function saveScores(Request $request, $id)
     {
         $auditoria = BrewAuditoria::findOrFail($id);
-        $scores = $request->input('scores', []);
+        // Acepta tanto { scores: {...} } como el objeto plano directamente
+        $scores = $request->input('scores') ?? $request->all();
 
         DB::connection('compras')->beginTransaction();
         try {
@@ -156,7 +157,7 @@ class BrewAuditoriasController extends Controller
     public function saveFindings(Request $request, $id)
     {
         $auditoria = BrewAuditoria::findOrFail($id);
-        $findings = $request->input('findings', []);
+        $findings = $request->input('findings') ?? $request->all();
 
         DB::connection('compras')->beginTransaction();
         try {
