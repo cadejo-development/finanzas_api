@@ -403,7 +403,31 @@ class NuevoColaboradorController extends RRHHBaseController
             }); // fin rrhh transaction
 
             // ── 8. Tipo de planilla (pgsql) ────────────────────────────────
-            if (!empty($data['tipo_planilla_id'])) {
+            if ($tienePeriodoPrueba && !empty($data['prueba_fecha_inicio'])) {
+                // Durante la prueba: Honorarios
+                $honorariosId = DB::connection('pgsql')->table('tipo_planilla')
+                    ->where('slug', 'honorarios')->value('id') ?? 2;
+                DB::connection('pgsql')->table('empleado_tipo_planilla')->insertOrIgnore([
+                    'empleado_id'      => $empleadoId,
+                    'tipo_planilla_id' => $honorariosId,
+                    'fecha_inicio'     => $data['prueba_fecha_inicio'],
+                    'fecha_fin'        => $data['prueba_fecha_fin'] ?? null,
+                    'created_at'       => $ahora,
+                    'updated_at'       => $ahora,
+                ]);
+                // Después de la prueba: planilla del contrato indefinido
+                if (!empty($data['tipo_planilla_id']) && !empty($data['prueba_fecha_fin'])) {
+                    $inicioSalarios = \Carbon\Carbon::parse($data['prueba_fecha_fin'])->addDay()->toDateString();
+                    DB::connection('pgsql')->table('empleado_tipo_planilla')->insertOrIgnore([
+                        'empleado_id'      => $empleadoId,
+                        'tipo_planilla_id' => $data['tipo_planilla_id'],
+                        'fecha_inicio'     => $inicioSalarios,
+                        'fecha_fin'        => null,
+                        'created_at'       => $ahora,
+                        'updated_at'       => $ahora,
+                    ]);
+                }
+            } elseif (!empty($data['tipo_planilla_id'])) {
                 DB::connection('pgsql')->table('empleado_tipo_planilla')->insertOrIgnore([
                     'empleado_id'      => $empleadoId,
                     'tipo_planilla_id' => $data['tipo_planilla_id'],
