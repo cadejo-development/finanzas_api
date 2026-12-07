@@ -13,6 +13,11 @@ class BrewAuditoria extends Model
 
     protected $casts = ['fecha' => 'date:Y-m-d'];
 
+    protected function serializeDate(\DateTimeInterface $date): string
+    {
+        return $date->format('Y-m-d');
+    }
+
     public function scores()
     {
         return $this->hasMany(BrewAuditoriaScore::class, 'brew_auditoria_id');

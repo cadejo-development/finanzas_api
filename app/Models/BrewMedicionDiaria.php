@@ -24,4 +24,9 @@ class BrewMedicionDiaria extends Model
         'co2_t1_recarga' => 'boolean',
         'co2_t2_recarga' => 'boolean',
     ];
+
+    protected function serializeDate(\DateTimeInterface $date): string
+    {
+        return $date->format('Y-m-d');
+    }
 }
