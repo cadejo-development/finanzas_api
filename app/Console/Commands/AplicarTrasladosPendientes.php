@@ -67,9 +67,11 @@ class AplicarTrasladosPendientes extends Command
 
                     $motivo = $esCambioDePlaza ? 'cambio_de_plaza' : 'traslado';
 
-                    if ($empleado?->plaza_id) {
+                    $plazaOrigenId = $empleado?->plaza_id ?? null;
+
+                    if ($plazaOrigenId) {
                         $pgsql->table('plaza_historial')
-                            ->where('plaza_id', $empleado->plaza_id)
+                            ->where('plaza_id', $plazaOrigenId)
                             ->where('empleado_id', $traslado->empleado_id)
                             ->whereNull('fecha_fin')
                             ->update([
@@ -77,6 +79,11 @@ class AplicarTrasladosPendientes extends Command
                                 'motivo_salida' => $motivo,
                                 'updated_at'    => now(),
                             ]);
+
+                        // Liberar plaza origen
+                        $pgsql->table('plazas')
+                            ->where('id', $plazaOrigenId)
+                            ->update(['estado' => 'vacante', 'updated_at' => now()]);
                     }
 
                     $q = $pgsql->table('plazas as p')
@@ -97,6 +104,11 @@ class AplicarTrasladosPendientes extends Command
 
                     if ($plazaDestino) {
                         $updates['plaza_id'] = $plazaDestino->id;
+
+                        $pgsql->table('plazas')
+                            ->where('id', $plazaDestino->id)
+                            ->update(['estado' => 'ocupada', 'updated_at' => now()]);
+
                         $pgsql->table('plaza_historial')->insert([
                             'plaza_id'       => $plazaDestino->id,
                             'empleado_id'    => $traslado->empleado_id,

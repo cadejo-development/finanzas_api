@@ -203,13 +203,18 @@ class IngresoPersonalController extends RRHHBaseController
             // No Show → liberar plaza, desactivar empleado y notificar a admins RRHH
             if ($validated['confirmacion'] === 'no_show') {
                 if ($ingreso->empleado_id) {
-                    \App\Models\RRHH\Empleado::where('id', $ingreso->empleado_id)
-                        ->update([
-                            'activo'      => false,
-                            'plaza_id'    => null,
-                            'updated_at'  => now(),
-                            'aud_usuario' => Auth::user()->email,
-                        ]);
+                    $empNoShow = \App\Models\RRHH\Empleado::find($ingreso->empleado_id);
+                    if ($empNoShow?->plaza_id) {
+                        DB::connection('pgsql')->table('plazas')
+                            ->where('id', $empNoShow->plaza_id)
+                            ->update(['estado' => 'vacante', 'updated_at' => now()]);
+                    }
+                    $empNoShow?->update([
+                        'activo'      => false,
+                        'plaza_id'    => null,
+                        'updated_at'  => now(),
+                        'aud_usuario' => Auth::user()->email,
+                    ]);
                 }
 
                 try {

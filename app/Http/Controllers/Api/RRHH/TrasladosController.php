@@ -349,9 +349,11 @@ class TrasladosController extends RRHHBaseController
         $motivo = $esCambioDePlaza ? 'cambio_de_plaza' : 'traslado';
 
         // Cerrar historial de plaza origen y liberar plaza si cambia de sucursal/dept
-        if ($empleado?->plaza_id) {
+        $plazaOrigenId = $empleado?->plaza_id ?? null;
+
+        if ($plazaOrigenId) {
             $pgsql->table('plaza_historial')
-                ->where('plaza_id', $empleado->plaza_id)
+                ->where('plaza_id', $plazaOrigenId)
                 ->where('empleado_id', $traslado->empleado_id)
                 ->whereNull('fecha_fin')
                 ->update([
@@ -363,6 +365,9 @@ class TrasladosController extends RRHHBaseController
             // Si cambia de sucursal, liberar la plaza origen (no sigue ahí)
             if (!$esCambioDePlaza) {
                 $updates['plaza_id'] = null;
+                $pgsql->table('plazas')
+                    ->where('id', $plazaOrigenId)
+                    ->update(['estado' => 'vacante', 'updated_at' => now()]);
             }
         }
 
@@ -393,6 +398,17 @@ class TrasladosController extends RRHHBaseController
 
                 if ($plazaDestino) {
                     $updates['plaza_id'] = $plazaDestino->id;
+
+                    // En cambio de plaza dentro de la misma sucursal, liberar la plaza origen
+                    if ($esCambioDePlaza && $plazaOrigenId && $plazaOrigenId !== $plazaDestino->id) {
+                        $pgsql->table('plazas')
+                            ->where('id', $plazaOrigenId)
+                            ->update(['estado' => 'vacante', 'updated_at' => now()]);
+                    }
+
+                    $pgsql->table('plazas')
+                        ->where('id', $plazaDestino->id)
+                        ->update(['estado' => 'ocupada', 'updated_at' => now()]);
 
                     $pgsql->table('plaza_historial')->insert([
                         'plaza_id'       => $plazaDestino->id,
