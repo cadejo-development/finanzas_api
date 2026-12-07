@@ -314,11 +314,12 @@ WHERE e.empActivo = 1
 async function crearCuentasEmpleados(pg) {
   log('\n=== FASE 3: CUENTAS DE USUARIO ===');
 
-  // Empleados activos sin user_id y con email válido
+  // Solo empleados activos de Brilo (sync_excluido = false) sin cuenta y con email
   const { rows: sinCuenta } = await pg.query(`
     SELECT e.id, e.nombres, e.apellidos, e.email, e.sucursal_id
     FROM empleados e
     WHERE e.activo = true
+      AND e.sync_excluido = false
       AND e.user_id IS NULL
       AND e.email IS NOT NULL
       AND e.email <> ''
@@ -472,7 +473,7 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
         (id, codigo, nombres, apellidos, email, cargo_id, sucursal_id, activo,
          aud_usuario, created_at, updated_at, fecha_ingreso, salario_base, sync_excluido)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,false)
-      ON CONFLICT (id) DO UPDATE SET
+      ON CONFLICT (codigo) DO UPDATE SET
         nombres=EXCLUDED.nombres, apellidos=EXCLUDED.apellidos,
         email=EXCLUDED.email, activo=EXCLUDED.activo,
         cargo_id=EXCLUDED.cargo_id, sucursal_id=EXCLUDED.sucursal_id,
@@ -485,6 +486,12 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
     espejoOk++;
   }
   log(`Espejo rrhh_db.empleados: ${espejoOk} upserted\n`);
+
+  // Reconstruir mapa codigo→id usando los ids de rrhh_db (pueden diferir de pgsql si había duplicados)
+  const { rows: rrhhIdRows } = await pgRrhh.query(
+    'SELECT id, codigo FROM empleados WHERE activo = true AND codigo IS NOT NULL'
+  );
+  const codigoToRrhhId = Object.fromEntries(rrhhIdRows.map(r => [String(r.codigo).trim(), Number(r.id)]));
 
   // 3. Consultar Brilo
   log('Consultando Brilo (expediente)...');
@@ -557,7 +564,7 @@ async function syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId) {
 
   for (const emp of briloEmps) {
     const codigo = String(emp.empCodigo || '').trim();
-    const empId  = codigoToId[codigo];
+    const empId  = codigoToRrhhId[codigo];
     if (!empId) { sinMatch++; continue; }
 
     // ── Geo IDs para este empleado ─────────────────────────────────────────────
@@ -1128,9 +1135,10 @@ async function run() {
                  (id, codigo, nombres, apellidos, email, cargo_id, sucursal_id, activo,
                   aud_usuario, created_at, updated_at, fecha_ingreso, salario_base, sync_excluido)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,false)
-               ON CONFLICT (id) DO UPDATE SET
+               ON CONFLICT (codigo) DO UPDATE SET
                  nombres=EXCLUDED.nombres, apellidos=EXCLUDED.apellidos,
                  email=EXCLUDED.email, activo=EXCLUDED.activo,
+                 cargo_id=EXCLUDED.cargo_id, sucursal_id=EXCLUDED.sucursal_id,
                  updated_at=EXCLUDED.updated_at, fecha_ingreso=EXCLUDED.fecha_ingreso`,
               [e.id, e.codigo, e.nombres, e.apellidos, e.email ?? null,
                e.cargo_id ?? null, e.sucursal_id ?? null, e.activo,
@@ -1295,7 +1303,12 @@ async function run() {
     if (!SKIP_EXPEDIENTE) {
       const idRes = await pg.query('SELECT id, codigo FROM empleados WHERE activo = true AND codigo IS NOT NULL');
       const codigoToId = Object.fromEntries(idRes.rows.map(r => [String(r.codigo).trim(), Number(r.id)]));
-      await syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId);
+      try {
+        await syncExpedientes(mssqlPool, pg, pgRrhh, codigoToId);
+      } catch (e) {
+        log(`\nAVISO: Fase 2 (expediente) terminó con error — se continúa con Fase 3.\n  ${e.message}`);
+        await dbLog.error('syncExpedientes_run', e, {}).catch(() => {});
+      }
     } else {
       log('\n[--skip-expediente] Fase 2 omitida.');
     }
