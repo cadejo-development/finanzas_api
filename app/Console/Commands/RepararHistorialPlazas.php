@@ -91,6 +91,20 @@ class RepararHistorialPlazas extends Command
 
             if (!$dryRun) {
                 $service->liberar($h->plaza_id, $fechaFin, $motivo, 'Reparado por rrhh:reparar-historial-plazas');
+
+                // Actualizar estado de la plaza si ningún activo la ocupa
+                $sigueOcupada = DB::connection('pgsql')
+                    ->table('empleados')
+                    ->where('plaza_id', $h->plaza_id)
+                    ->where('activo', true)
+                    ->exists();
+
+                if (!$sigueOcupada) {
+                    DB::connection('pgsql')->table('plazas')
+                        ->where('id', $h->plaza_id)
+                        ->update(['estado' => 'vacante', 'updated_at' => now()]);
+                }
+
                 $reparados++;
 
                 Log::channel('daily')->info('rrhh:reparar-historial-plazas', [

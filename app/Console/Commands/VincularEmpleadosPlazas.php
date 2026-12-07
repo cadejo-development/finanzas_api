@@ -111,6 +111,10 @@ class VincularEmpleadosPlazas extends Command
                         ->where('id', $emp->id)
                         ->update(['plaza_id' => $plazaId, 'updated_at' => now()]);
 
+                    DB::connection('pgsql')->table('plazas')
+                        ->where('id', $plazaId)
+                        ->update(['estado' => 'ocupada', 'updated_at' => now()]);
+
                     // plaza_historial: registrar ocupación desde fecha_ingreso
                     $yaExiste = DB::connection('pgsql')->table('plaza_historial')
                         ->where('plaza_id', $plazaId)

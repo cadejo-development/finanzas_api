@@ -1268,6 +1268,10 @@ async function run() {
                 `UPDATE empleados SET plaza_id = $1, updated_at = NOW() WHERE id = $2`,
                 [plazaId, emp.emp_id]
               );
+              await pg.query(
+                `UPDATE plazas SET estado = 'ocupada', updated_at = NOW() WHERE id = $1`,
+                [plazaId]
+              );
               await pg.query(`
                 INSERT INTO plaza_historial
                   (plaza_id, empleado_id, motivo_entrada, fecha_inicio, aud_usuario, created_at, updated_at)
