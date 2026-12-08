@@ -952,6 +952,7 @@ Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh
     Route::get('check-codigo',                               [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'checkCodigo']);
     Route::get('siguiente-codigo',                           [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'siguienteCodigo']);
     Route::get('plazas-disponibles',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'plazasDisponibles']);
+    Route::get('contrataciones-mes',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'contratacionesMes']);
     Route::post('nuevo-colaborador', [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'store'])->middleware('role:rrhh_admin');
     Route::get('empleados/inactivos',                        [DepartamentosController::class, 'empleadosInactivos']);
 

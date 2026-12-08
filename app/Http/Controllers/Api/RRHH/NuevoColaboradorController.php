@@ -162,6 +162,36 @@ class NuevoColaboradorController extends RRHHBaseController
     }
 
     // ─────────────────────────────────────────────────────────────────────────
+    // GET /api/rrhh/admin/contrataciones-mes
+    // Últimas contrataciones del mes en curso
+    // ─────────────────────────────────────────────────────────────────────────
+    public function contratacionesMes(Request $request): JsonResponse
+    {
+        $inicio = now()->startOfMonth()->toDateString();
+        $fin    = now()->toDateString();
+
+        $rows = DB::connection('pgsql')
+            ->table('empleados as e')
+            ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+            ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
+            ->whereBetween('e.fecha_ingreso', [$inicio, $fin])
+            ->where('e.activo', true)
+            ->orderBy('e.fecha_ingreso', 'desc')
+            ->orderBy('e.id', 'desc')
+            ->select(
+                'e.id', 'e.codigo',
+                DB::raw("TRIM(e.nombres || ' ' || e.apellidos) AS nombre"),
+                'e.fecha_ingreso', 'e.salario_base',
+                'c.nombre as cargo',
+                's.nombre as sucursal'
+            )
+            ->limit(20)
+            ->get();
+
+        return response()->json(['success' => true, 'data' => $rows]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // POST /api/rrhh/admin/nuevo-colaborador
     // ─────────────────────────────────────────────────────────────────────────
     public function store(Request $request): JsonResponse
