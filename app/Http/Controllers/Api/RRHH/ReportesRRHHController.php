@@ -1121,7 +1121,9 @@ class ReportesRRHHController extends RRHHBaseController
     public function maestroEmpleados(Request $request): JsonResponse
     {
         try {
-            $soloActivos = $request->boolean('solo_activos', true);
+            $soloActivos    = $request->boolean('solo_activos', true);
+            $sucursalId     = $request->input('sucursal_id');
+            $departamentoId = $request->input('departamento_id');
 
             // 1. Empleados desde pgsql
             $query = DB::connection('pgsql')
@@ -1132,6 +1134,12 @@ class ReportesRRHHController extends RRHHBaseController
 
             if ($soloActivos) {
                 $query->where('e.activo', true);
+            }
+            if ($sucursalId) {
+                $query->where('e.sucursal_id', (int) $sucursalId);
+            }
+            if ($departamentoId) {
+                $query->where('e.departamento_id', (int) $departamentoId);
             }
 
             $empleados = $query->select(
