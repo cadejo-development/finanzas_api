@@ -216,11 +216,32 @@ class PlazasController extends Controller
             ]);
 
             if (empty($data['codigo'])) {
-                $cargo  = \App\Models\Cargo::find($data['cargo_id']);
-                $prefix = strtoupper($cargo?->codigo ?? preg_replace('/[^A-Z]/', '', strtoupper($cargo?->nombre ?? 'PLZ')));
-                $prefix = substr($prefix, 0, 5);
-                $seq    = Plaza::where('cargo_id', $data['cargo_id'])->count() + 1;
-                $data['codigo'] = $prefix . str_pad($seq, 3, '0', STR_PAD_LEFT);
+                $cargo = \App\Models\Cargo::find($data['cargo_id']);
+
+                // Prefijo del departamento (su propio código)
+                $deptPrefix = '';
+                if (!empty($data['departamento_id'])) {
+                    $deptCodigo = DB::connection('pgsql')
+                        ->table('departamentos')
+                        ->where('id', $data['departamento_id'])
+                        ->value('codigo');
+                    $deptPrefix = strtoupper(preg_replace('/[^A-Z0-9]/i', '', $deptCodigo ?? ''));
+                }
+
+                // Abreviatura del cargo: primera letra de cada palabra significativa, máx 3
+                $skip = ['DE', 'DEL', 'LA', 'EL', 'Y', 'A', 'EN', 'POR', 'CON', 'LOS', 'LAS'];
+                $palabras = explode(' ', strtoupper($cargo?->nombre ?? 'PLZ'));
+                $cargoAbrev = '';
+                foreach ($palabras as $p) {
+                    if (!in_array($p, $skip) && strlen($p) > 0) {
+                        $cargoAbrev .= $p[0];
+                        if (strlen($cargoAbrev) >= 3) break;
+                    }
+                }
+
+                $año = date('y');
+                $seq = Plaza::where('cargo_id', $data['cargo_id'])->count() + 1;
+                $data['codigo'] = $deptPrefix . $cargoAbrev . str_pad($seq, 3, '0', STR_PAD_LEFT) . '-' . $año;
             }
 
             $data['activo']      = true;

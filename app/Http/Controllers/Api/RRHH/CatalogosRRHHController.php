@@ -109,7 +109,7 @@ class CatalogosRRHHController extends RRHHBaseController
         $departamentos = DB::connection('pgsql')
             ->table('departamentos')
             ->where('activo', true)
-            ->select('id', 'nombre', 'sucursal_id', 'jefe_empleado_id')
+            ->select('id', 'codigo', 'nombre', 'sucursal_id', 'jefe_empleado_id')
             ->orderBy('nombre')
             ->get();
 
