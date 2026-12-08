@@ -713,6 +713,9 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
 });
 
 // ─── RRHH Expediente Digital ────────────────────────────────────────────────
+Route::get('rrhh/expediente/stats', [\App\Http\Controllers\Api\RRHH\ExpedienteController::class, 'stats'])
+    ->middleware(['auth:sanctum', 'role:rrhh_admin']);
+
 // Empleados solo pueden leer su propio expediente (GET); el resto requiere jefatura+
 Route::prefix('rrhh/expediente')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,rrhh_admin,empleado,gerencia_ops,rrhh_analista,rrhh_analista_jr', 'view-as'])->group(function () {
     // Cabecera + secciones (empleado puede ver solo el suyo — validado en autorizarAcceso)
