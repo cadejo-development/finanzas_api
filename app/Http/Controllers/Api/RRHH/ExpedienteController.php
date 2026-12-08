@@ -174,51 +174,49 @@ class ExpedienteController extends RRHHBaseController
     // ─────────────────────────────────────────────────────────────────────────
     public function stats(): JsonResponse
     {
-        $empleados = \Illuminate\Support\Facades\DB::connection('pgsql')
+        $ids = \Illuminate\Support\Facades\DB::connection('pgsql')
             ->table('empleados')
             ->where('activo', true)
             ->where('sync_excluido', false)
-            ->select('id', 'foto_url')
-            ->get();
+            ->pluck('id')
+            ->toArray();
 
-        $total = $empleados->count();
-
+        $total = count($ids);
         if ($total === 0) {
             return response()->json(['data' => ['total' => 0, 'pct_llenado' => 0]]);
         }
 
-        $ids     = $empleados->pluck('id')->toArray();
-        $conFoto = $empleados->whereNotNull('foto_url')->count();
+        $rrhh = fn (string $tabla) => \Illuminate\Support\Facades\DB::connection('rrhh')
+            ->table($tabla)->whereIn('empleado_id', $ids);
 
-        $conDatosPersonales = \Illuminate\Support\Facades\DB::connection('rrhh')
-            ->table('expediente_datos_personales')
-            ->whereIn('empleado_id', $ids)
+        // 7 campos con peso igual (Datos Generales todos menos Certificaciones + Estudios formales)
+        $conFoto        = $rrhh('expediente_archivos')
+            ->where('tipo', 'foto_perfil')
+            ->distinct('empleado_id')->count('empleado_id');
+
+        $conDatosPer    = $rrhh('expediente_datos_personales')
             ->whereNotNull('fecha_nacimiento')
-            ->count();
+            ->distinct('empleado_id')->count('empleado_id');
 
-        $conIdentidad = \Illuminate\Support\Facades\DB::connection('rrhh')
-            ->table('expediente_documentos')
-            ->whereIn('empleado_id', $ids)
+        $conContacto    = $rrhh('expediente_contactos')
+            ->distinct('empleado_id')->count('empleado_id');
+
+        $conDomicilio   = $rrhh('expediente_direcciones')
+            ->distinct('empleado_id')->count('empleado_id');
+
+        $conDocumento   = $rrhh('expediente_documentos')
             ->whereIn('tipo', ['dui', 'nit'])
-            ->distinct('empleado_id')
-            ->count('empleado_id');
+            ->distinct('empleado_id')->count('empleado_id');
 
-        $conIsss = \Illuminate\Support\Facades\DB::connection('rrhh')
-            ->table('expediente_documentos')
-            ->whereIn('empleado_id', $ids)
-            ->where('tipo', 'isss')
-            ->count();
+        $conCuentaBanco = $rrhh('expediente_cuentas_banco')
+            ->distinct('empleado_id')->count('empleado_id');
 
-        $conContacto = \Illuminate\Support\Facades\DB::connection('rrhh')
-            ->table('expediente_contactos')
-            ->whereIn('empleado_id', $ids)
-            ->distinct('empleado_id')
-            ->count('empleado_id');
+        $conEstudio     = $rrhh('expediente_estudios')
+            ->whereIn('nivel', ['primaria', 'bachillerato', 'tecnico', 'universitario', 'posgrado', 'maestria', 'doctorado'])
+            ->distinct('empleado_id')->count('empleado_id');
 
-        // 5 campos con peso igual: foto, datos personales, identidad, ISSS, contacto emergencia
-        $puntosTotal     = $total * 5;
-        $puntosObtenidos = $conFoto + $conDatosPersonales + $conIdentidad + $conIsss + $conContacto;
-        $pctLlenado      = round(($puntosObtenidos / $puntosTotal) * 100, 1);
+        $puntosObtenidos = $conFoto + $conDatosPer + $conContacto + $conDomicilio + $conDocumento + $conCuentaBanco + $conEstudio;
+        $pctLlenado      = round(($puntosObtenidos / ($total * 7)) * 100, 1);
 
         return response()->json([
             'data' => [
