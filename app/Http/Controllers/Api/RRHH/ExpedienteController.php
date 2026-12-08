@@ -189,39 +189,51 @@ class ExpedienteController extends RRHHBaseController
         $rrhh = fn (string $tabla) => \Illuminate\Support\Facades\DB::connection('rrhh')
             ->table($tabla)->whereIn('empleado_id', $ids);
 
-        // 7 campos con peso igual (Datos Generales todos menos Certificaciones + Estudios formales)
-        $conFoto        = $rrhh('expediente_archivos')
-            ->where('tipo', 'foto_perfil')
-            ->distinct('empleado_id')->count('empleado_id');
+        // Pluck conjuntos de IDs por campo — 7 campos con peso igual
+        $setFoto     = $rrhh('expediente_archivos')
+            ->where('tipo', 'foto_perfil')->distinct()->pluck('empleado_id')->flip()->all();
 
-        $conDatosPer    = $rrhh('expediente_datos_personales')
-            ->whereNotNull('fecha_nacimiento')
-            ->distinct('empleado_id')->count('empleado_id');
+        $setDatos    = $rrhh('expediente_datos_personales')
+            ->whereNotNull('fecha_nacimiento')->distinct()->pluck('empleado_id')->flip()->all();
 
-        $conContacto    = $rrhh('expediente_contactos')
-            ->distinct('empleado_id')->count('empleado_id');
+        $setContacto = $rrhh('expediente_contactos')
+            ->distinct()->pluck('empleado_id')->flip()->all();
 
-        $conDomicilio   = $rrhh('expediente_direcciones')
-            ->distinct('empleado_id')->count('empleado_id');
+        $setDomicilio = $rrhh('expediente_direcciones')
+            ->distinct()->pluck('empleado_id')->flip()->all();
 
-        $conDocumento   = $rrhh('expediente_documentos')
-            ->whereIn('tipo', ['dui', 'nit'])
-            ->distinct('empleado_id')->count('empleado_id');
+        $setDocumento = $rrhh('expediente_documentos')
+            ->whereIn('tipo', ['dui', 'nit'])->distinct()->pluck('empleado_id')->flip()->all();
 
-        $conCuentaBanco = $rrhh('expediente_cuentas_banco')
-            ->distinct('empleado_id')->count('empleado_id');
+        $setCuenta   = $rrhh('expediente_cuentas_banco')
+            ->distinct()->pluck('empleado_id')->flip()->all();
 
-        $conEstudio     = $rrhh('expediente_estudios')
+        $setEstudio  = $rrhh('expediente_estudios')
             ->whereIn('nivel', ['primaria', 'bachillerato', 'tecnico', 'universitario', 'posgrado', 'maestria', 'doctorado'])
-            ->distinct('empleado_id')->count('empleado_id');
+            ->distinct()->pluck('empleado_id')->flip()->all();
 
-        $puntosObtenidos = $conFoto + $conDatosPer + $conContacto + $conDomicilio + $conDocumento + $conCuentaBanco + $conEstudio;
-        $pctLlenado      = round(($puntosObtenidos / ($total * 7)) * 100, 1);
+        // Calcular % individual y acumular global
+        $totalPuntos = 0;
+        $porEmpleado = [];
+        foreach ($ids as $id) {
+            $puntos = (isset($setFoto[$id]) ? 1 : 0)
+                    + (isset($setDatos[$id]) ? 1 : 0)
+                    + (isset($setContacto[$id]) ? 1 : 0)
+                    + (isset($setDomicilio[$id]) ? 1 : 0)
+                    + (isset($setDocumento[$id]) ? 1 : 0)
+                    + (isset($setCuenta[$id]) ? 1 : 0)
+                    + (isset($setEstudio[$id]) ? 1 : 0);
+            $totalPuntos += $puntos;
+            $porEmpleado[$id] = (int) round($puntos / 7 * 100);
+        }
+
+        $pctLlenado = round(($totalPuntos / ($total * 7)) * 100, 1);
 
         return response()->json([
             'data' => [
-                'total'       => $total,
-                'pct_llenado' => $pctLlenado,
+                'total'        => $total,
+                'pct_llenado'  => $pctLlenado,
+                'por_empleado' => $porEmpleado,   // { id => pct }
             ],
         ]);
     }
