@@ -215,6 +215,14 @@ class PlazasController extends Controller
                 'codigo'          => 'nullable|string|max:30',
             ]);
 
+            if (empty($data['codigo'])) {
+                $cargo  = \App\Models\Cargo::find($data['cargo_id']);
+                $prefix = strtoupper($cargo?->codigo ?? preg_replace('/[^A-Z]/', '', strtoupper($cargo?->nombre ?? 'PLZ')));
+                $prefix = substr($prefix, 0, 5);
+                $seq    = Plaza::where('cargo_id', $data['cargo_id'])->count() + 1;
+                $data['codigo'] = $prefix . str_pad($seq, 3, '0', STR_PAD_LEFT);
+            }
+
             $data['activo']      = true;
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';
 
