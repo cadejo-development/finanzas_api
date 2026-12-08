@@ -269,6 +269,25 @@ class NuevoColaboradorController extends RRHHBaseController
                 }
             }
 
+            // DUI o NIT siempre requerido
+            if (empty($data['dui_numero']) && empty($data['nit_numero'])) {
+                $errores['dui_numero'] = ['El documento de identidad (DUI o NIT) es requerido.'];
+            }
+
+            // ISSS y AFP requeridos para indefinido por salarios sin periodo de prueba
+            $tcValidacion = !empty($data['tipo_contrato_id'])
+                ? DB::connection('rrhh')->table('tipos_contrato')->where('id', $data['tipo_contrato_id'])->first()
+                : null;
+            $esIndefSalarios = $tcValidacion
+                && str_starts_with($tcValidacion->codigo, 'INDEF')
+                && !str_ends_with($tcValidacion->codigo, '-SP')
+                && !($data['tiene_periodo_prueba'] ?? false);
+            if ($esIndefSalarios) {
+                if (empty($data['isss_numero'])) $errores['isss_numero'] = ['El número de ISSS es requerido.'];
+                if (empty($data['afp_entidad']))  $errores['afp_entidad'] = ['Selecciona la institución AFP.'];
+                if (empty($data['afp_numero']))   $errores['afp_numero']  = ['El número de cuenta AFP es requerido.'];
+            }
+
             if (!empty($errores)) {
                 return response()->json([
                     'message' => 'Algunos datos ya existen en el sistema.',
