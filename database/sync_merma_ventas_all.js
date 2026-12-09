@@ -151,19 +151,24 @@ async function main() {
   const cervezas      = (await pg.query("SELECT id, nombre FROM merma_cervezas WHERE estado='activo'")).rows;
   const presentaciones = (await pg.query("SELECT id, presentacion, oz_efectivas FROM merma_presentaciones WHERE activa=true")).rows;
 
-  let total = 0;
+  let total = 0, errores = 0;
 
   for (const fecha of fechas) {
     console.log(`\n  Fecha: ${fecha}`);
     for (const [briloId, suc] of Object.entries(SUCURSAL_MAP)) {
-      total += await syncUno(pool, pg, briloId, suc, fecha, cervezas, presentaciones);
+      try {
+        total += await syncUno(pool, pg, briloId, suc, fecha, cervezas, presentaciones);
+      } catch (e) {
+        console.error(`    [${suc.nombre}] ✗ ${e.message}`);
+        errores++;
+      }
     }
   }
 
   await pool.close();
   await pg.end();
 
-  console.log(`\n=== Total insertados/actualizados: ${total} ===`);
+  console.log(`\n=== Total insertados/actualizados: ${total}${errores ? `, errores: ${errores}` : ''} ===`);
 }
 
 main().catch(e => { console.error(e.message); process.exit(1); });

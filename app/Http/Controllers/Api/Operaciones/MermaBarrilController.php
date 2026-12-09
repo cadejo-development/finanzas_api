@@ -681,7 +681,8 @@ class MermaBarrilController extends Controller
             $otrosOz     = (float)($otros[$inv->id]        ?? 0);
             $mfOz        = (float)($mfisica[$inv->id]      ?? 0);
             $netaOz      = $fisicoOz - $ventasOz - $cocinaOz - $otrosOz - $mfOz - $finalOz;
-            $pct         = $fisicoOz > 0 ? round($netaOz / $fisicoOz * 100, 2) : 0;
+            $consumoOz   = $fisicoOz - $finalOz;
+            $pct         = $consumoOz > 0 ? round($netaOz / $consumoOz * 100, 2) : 0;
 
             return [
                 'fecha'     => is_string($inv->fecha) ? $inv->fecha : (string)$inv->fecha,
@@ -806,7 +807,8 @@ class MermaBarrilController extends Controller
             $mfOz        = (float)($mfisica[$inv->id]  ?? 0);
             // merma no explicada = disponible - ventas - cocina - otros - mfisica - final
             $netaOz      = $fisicoOz - $ventasOz - $cocinaOz - $otrosOz - $mfOz - $finalOz;
-            $pct         = $fisicoOz > 0 ? round($netaOz / $fisicoOz * 100, 2) : 0;
+            $consumoOz   = $fisicoOz - $finalOz;
+            $pct         = $consumoOz > 0 ? round($netaOz / $consumoOz * 100, 2) : 0;
 
             $durMinutos = null;
             if ($inv->hora_inicio && $inv->hora_cierre) {
