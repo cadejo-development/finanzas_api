@@ -213,6 +213,7 @@ class PlazasController extends Controller
                 'cargo_id'        => 'required|exists:pgsql.cargos,id',
                 'departamento_id' => 'nullable|exists:pgsql.departamentos,id',
                 'codigo'          => 'nullable|string|max:30',
+                'fecha_fin'       => 'nullable|date',
             ]);
 
             if (empty($data['codigo'])) {
@@ -228,16 +229,15 @@ class PlazasController extends Controller
                     $deptPrefix = strtoupper(preg_replace('/[^A-Z0-9]/i', '', $deptCodigo ?? ''));
                 }
 
-                // Abreviatura del cargo: primera letra de cada palabra significativa, máx 3
+                // Abreviatura del cargo: 1 palabra → 3 primeras letras; varias → inicial de cada una (máx 3)
                 $skip = ['DE', 'DEL', 'LA', 'EL', 'Y', 'A', 'EN', 'POR', 'CON', 'LOS', 'LAS'];
-                $palabras = explode(' ', strtoupper($cargo?->nombre ?? 'PLZ'));
-                $cargoAbrev = '';
-                foreach ($palabras as $p) {
-                    if (!in_array($p, $skip) && strlen($p) > 0) {
-                        $cargoAbrev .= $p[0];
-                        if (strlen($cargoAbrev) >= 3) break;
-                    }
-                }
+                $palabras = array_values(array_filter(
+                    explode(' ', strtoupper($cargo?->nombre ?? 'PLZ')),
+                    fn($p) => !in_array($p, $skip) && strlen($p) > 0
+                ));
+                $cargoAbrev = count($palabras) === 1
+                    ? substr($palabras[0], 0, 3)
+                    : substr(implode('', array_map(fn($p) => $p[0], $palabras)), 0, 3);
 
                 $año = date('y');
                 $seq = Plaza::where('cargo_id', $data['cargo_id'])->count() + 1;
@@ -263,6 +263,7 @@ class PlazasController extends Controller
                 'cargo_id'        => 'required|exists:pgsql.cargos,id',
                 'departamento_id' => 'nullable|exists:pgsql.departamentos,id',
                 'codigo'          => 'nullable|string|max:30',
+                'fecha_fin'       => 'nullable|date',
             ]);
 
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';
