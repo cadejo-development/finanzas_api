@@ -274,14 +274,22 @@ class AdminController extends Controller
 
         $nombreCompleto = trim("{$data['nombres']} {$data['apellidos']}");
 
+        // Generar código único EXT-NNNN para empleados creados manualmente
+        $maxExt = $this->db()->table('empleados')
+            ->where('codigo', 'like', 'EXT-%')
+            ->selectRaw("MAX(CAST(SUBSTRING(codigo FROM 5) AS INTEGER)) AS max_num")
+            ->value('max_num') ?? 0;
+        $codigo = 'EXT-' . str_pad($maxExt + 1, 4, '0', STR_PAD_LEFT);
+
         $empleadoId = $this->db()->table('empleados')->insertGetId([
+            'codigo'        => $codigo,
             'nombres'       => $data['nombres'],
             'apellidos'     => $data['apellidos'],
             'email'         => strtolower($data['email']),
             'cargo_id'      => $data['cargo_id'] ?? null,
             'sucursal_id'   => $data['sucursal_id'] ?? null,
             'activo'        => true,
-            'sync_excluido' => true,   // nunca sobreescrito por sync Brilo
+            'sync_excluido' => true,
             'aud_usuario'   => 'portal_admin',
             'created_at'    => now(),
             'updated_at'    => now(),
