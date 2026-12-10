@@ -9,7 +9,7 @@ class Sucursal extends Model
     protected $connection = 'pgsql';
     protected $table = 'sucursales';
     protected $fillable = [
-        'codigo', 'nombre', 'tipo_sucursal_id', 'aud_usuario'
+        'codigo', 'nombre', 'pais', 'tipo_sucursal_id', 'aud_usuario'
     ];
     public function tipoSucursal()
     {

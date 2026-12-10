@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\Finanzas\PresupuestoUnidadController;
 use App\Http\Controllers\Api\Finanzas\ReportesContaController;
 use App\Http\Controllers\Api\Compras\VentasController;
 use App\Http\Controllers\Api\Compras\ProductosController;
+use App\Http\Controllers\Api\Compras\TipoCambioController;
 use App\Http\Controllers\Api\Compras\PedidosController;
 use App\Http\Controllers\Api\Compras\RecetasController;
 use App\Http\Controllers\Api\Compras\RecetaCategoriasController;
@@ -212,6 +213,7 @@ Route::prefix('pagos')->middleware('auth:sanctum')->group(function () {
 // ─── Compras (protegido con Sanctum) ──────────────────────────────────────
 Route::prefix('compras')->middleware(['auth:sanctum', 'view-as'])->group(function () {
     // Catálogo de productos (paginado)
+    Route::get('tipo-cambio',                    [TipoCambioController::class, 'index']);
     Route::get('catalogos',                      [ProductosController::class, 'catalogos']);
     Route::get('unidades',                       [ProductosController::class, 'unidades']);
     Route::get('sucursales',                     [ProductosController::class, 'sucursales']);

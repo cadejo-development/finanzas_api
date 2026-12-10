@@ -253,6 +253,8 @@ class ProductosController extends Controller
                 'categoria_key'    => $p->categoria?->key,
                 'categoria_nombre' => $p->categoria?->nombre,
                 'origen'           => $p->origen ?? 'restaurante',
+                'pais'             => $p->pais ?? 'SV',
+                'moneda'           => ($p->pais ?? 'SV') === 'GT' ? 'GTQ' : 'USD',
                 'origen_pedido'    => $origenData[$p->codigo] ?? null,
                 // Inventario — null si no se solicitó con_inventario
                 'saldo_actual'      => null,
@@ -330,8 +332,10 @@ class ProductosController extends Controller
     {
         $request->validate([
             'categoria_id' => 'required|integer|exists:compras.categorias,id',
+            'pais'         => 'nullable|string|in:SV,GT',
         ]);
 
+        $pais      = $request->input('pais', 'SV');
         $categoria = Categoria::findOrFail($request->integer('categoria_id'));
 
         // CCCC: key sin guión (MR-01 → MR01)
@@ -341,7 +345,12 @@ class ProductosController extends Controller
 
         $prefijoBusqueda = $cccc . $yy . $mm; // ej: MR012603
 
-        // Solo códigos con formato CCCC+YY+MM+NN (2 dígitos finales)
+        // Para GT: prefijo con "GT-" antes del código base
+        if ($pais === 'GT') {
+            $prefijoBusqueda = 'GT-' . $prefijoBusqueda;
+        }
+
+        // Solo códigos con formato [GT-]CCCC+YY+MM+NN (2 dígitos finales)
         $pattern = '/^' . preg_quote($prefijoBusqueda, '/') . '(\d{2})$/';
 
         $maxNum = Producto::where('codigo', 'ilike', $prefijoBusqueda . '%')
@@ -352,7 +361,7 @@ class ProductosController extends Controller
         $nn     = str_pad($maxNum + 1, 2, '0', STR_PAD_LEFT);
         $codigo = $prefijoBusqueda . $nn;
 
-        return response()->json(['data' => ['codigo' => $codigo, 'prefijo' => $cccc]]);
+        return response()->json(['data' => ['codigo' => $codigo, 'prefijo' => $cccc, 'pais' => $pais]]);
     }
 
     /**
@@ -371,10 +380,12 @@ class ProductosController extends Controller
             'precio'            => 'nullable|numeric|min:0',
             'costo'             => 'required|numeric|min:0',
             'origen'            => 'nullable|in:restaurante,centro_produccion',
+            'pais'              => 'nullable|string|in:SV,GT',
         ]);
 
         $data['activo']               = true;
         $data['origen']               = $data['origen'] ?? 'restaurante';
+        $data['pais']                 = $data['pais'] ?? 'SV';
         $data['aud_usuario']          = $request->user()?->email;
         $data['modificado_localmente'] = true;
 
@@ -396,6 +407,8 @@ class ProductosController extends Controller
             'categoria_key'     => $producto->categoria?->key,
             'categoria_nombre'  => $producto->categoria?->nombre,
             'origen'            => $producto->origen ?? 'restaurante',
+            'pais'              => $producto->pais ?? 'SV',
+            'moneda'            => ($producto->pais ?? 'SV') === 'GT' ? 'GTQ' : 'USD',
         ]], 201);
     }
 
@@ -417,6 +430,7 @@ class ProductosController extends Controller
             'precio'            => 'sometimes|numeric|min:0',
             'costo'             => 'sometimes|numeric|min:0',
             'origen'            => 'nullable|in:restaurante,centro_produccion',
+            'pais'              => 'nullable|string|in:SV,GT',
         ]);
 
         if (isset($data['origen']) && $data['origen'] === null) {
@@ -443,6 +457,8 @@ class ProductosController extends Controller
             'categoria_key'     => $producto->categoria?->key,
             'categoria_nombre'  => $producto->categoria?->nombre,
             'origen'            => $producto->origen ?? 'restaurante',
+            'pais'              => $producto->pais ?? 'SV',
+            'moneda'            => ($producto->pais ?? 'SV') === 'GT' ? 'GTQ' : 'USD',
         ]]);
     }
 
@@ -468,7 +484,7 @@ class ProductosController extends Controller
             ->whereNotIn('id', [19, 20]) // excluir registros inactivos duplicados (RES-CASA GUIROLA id=19, MALCRIADAS inactiva id=20)
             ->where(fn($q) => $q->where('activa', true)->orWhereNull('activa'))
             ->orderBy('nombre')
-            ->get(['id', 'codigo', 'nombre']);
+            ->get(['id', 'codigo', 'nombre', 'pais']);
 
         return response()->json(['success' => true, 'data' => $sucursales]);
     }
