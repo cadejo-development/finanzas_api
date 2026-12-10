@@ -500,6 +500,7 @@ Route::prefix('admin')->middleware('auth:sanctum')->group(function () {
     Route::get('usuarios',                              [AdminController::class, 'usuarios']);
     Route::get('users-list',                            [AdminController::class, 'usersList']);
     Route::get('catalogos',                             [AdminController::class, 'catalogos']);
+    Route::post('empleados',                                     [AdminController::class, 'storeEmpleado']);
     Route::post('usuarios/{empleadoId}/crear-usuario',           [AdminController::class, 'crearUsuario']);
     Route::post('empleados/{empleadoId}/vincular/{userId}',      [AdminController::class, 'vincularUsuario']);
     Route::delete('empleados/{empleadoId}/vincular',             [AdminController::class, 'desvincularUsuario']);

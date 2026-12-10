@@ -256,6 +256,68 @@ class AdminController extends Controller
     }
 
     /**
+     * POST /api/admin/empleados
+     * Crea un empleado nuevo (sin Brilo) y opcionalmente su cuenta de usuario.
+     */
+    public function storeEmpleado(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'nombres'     => 'required|string|max:100',
+            'apellidos'   => 'required|string|max:100',
+            'email'       => 'required|email|max:150|unique:pgsql.users,email|unique:pgsql.empleados,email',
+            'cargo_id'    => 'nullable|integer|exists:pgsql.cargos,id',
+            'sucursal_id' => 'nullable|integer|exists:pgsql.sucursales,id',
+            'password'    => 'required|string|min:8',
+            'role_ids'    => 'nullable|array',
+            'role_ids.*'  => 'exists:pgsql.roles,id',
+        ]);
+
+        $nombreCompleto = trim("{$data['nombres']} {$data['apellidos']}");
+
+        $empleadoId = $this->db()->table('empleados')->insertGetId([
+            'nombres'       => $data['nombres'],
+            'apellidos'     => $data['apellidos'],
+            'email'         => strtolower($data['email']),
+            'cargo_id'      => $data['cargo_id'] ?? null,
+            'sucursal_id'   => $data['sucursal_id'] ?? null,
+            'activo'        => true,
+            'sync_excluido' => true,   // nunca sobreescrito por sync Brilo
+            'aud_usuario'   => 'portal_admin',
+            'created_at'    => now(),
+            'updated_at'    => now(),
+        ]);
+
+        $isDefaultPassword = in_array($data['password'], ['C@dejo2026', 'Cadejo2026']);
+
+        $userId = $this->db()->table('users')->insertGetId([
+            'name'                  => $nombreCompleto,
+            'email'                 => strtolower($data['email']),
+            'password'              => Hash::make($data['password']),
+            'activo'                => true,
+            'sucursal_id'           => $data['sucursal_id'] ?? null,
+            'force_password_change' => $isDefaultPassword,
+            'aud_usuario'           => 'portal_admin',
+            'created_at'            => now(),
+            'updated_at'            => now(),
+        ]);
+
+        $this->db()->table('empleados')->where('id', $empleadoId)->update(['user_id' => $userId]);
+
+        if (!empty($data['role_ids'])) {
+            $now = now();
+            $rows = array_map(fn($rId) => [
+                'user_id'    => $userId,
+                'role_id'    => $rId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ], $data['role_ids']);
+            $this->db()->table('role_user')->insert($rows);
+        }
+
+        return response()->json(['message' => 'Empleado y usuario creados correctamente.', 'empleado_id' => $empleadoId, 'user_id' => $userId], 201);
+    }
+
+    /**
      * POST /api/admin/usuarios/{empleadoId}/crear-usuario
      * Crea un user para un empleado que aún no tiene.
      */
