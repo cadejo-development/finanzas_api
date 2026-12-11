@@ -815,7 +815,7 @@ class PlanillaSalariosService
                 'concepto'     => "Recargo nocturno ({$horasNoct}h)",
                 'fecha_inicio' => null,
                 'fecha_fin'    => null,
-                'dias'         => $horasNoct,
+                'dias'         => 0,
                 'monto'        => $montoNoct,
                 'referencia_id'=> null,
                 'created_at'   => now(),

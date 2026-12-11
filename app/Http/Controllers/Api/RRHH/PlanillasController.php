@@ -1444,7 +1444,6 @@ class PlanillasController extends RRHHBaseController
         if ($horasNoct > 0) {
             $update['horas_nocturnas'] = round($horasNoct, 2);
         }
-        $update['horas_nocturnas_override'] = $horasNoct > 0 ? round($horasNoct, 2) : null;
 
         $linea->update($update);
     }
