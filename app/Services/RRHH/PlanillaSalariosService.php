@@ -898,9 +898,24 @@ class PlanillaSalariosService
 
         // Órdenes de descuento activas (se omiten si el empleado no devengó salario)
         if ($diasLaborados !== 0.0) {
+            // Acreedor_ids ya anulados manualmente — no recrear en el snapshot.
+            $anulados = DB::connection('rrhh')
+                ->table('planilla_movimientos')
+                ->where('planilla_id', $planillaId)
+                ->where('empleado_id', $eid)
+                ->where('tipo', 'orden_descuento')
+                ->where('estado', 'anulado')
+                ->whereNotNull('referencia_id')
+                ->pluck('referencia_id')
+                ->map(fn($v) => (int) $v)
+                ->toArray();
+
             foreach ($ctx['ordenesMap'][$eid] ?? [] as $ord) {
-                $monto = (float) $ord['monto_quincenal'];
+                $monto      = (float) $ord['monto_quincenal'];
+                $acreedorId = isset($ord['acreedor_id']) ? (int) $ord['acreedor_id'] : null;
                 if ($monto <= 0) continue;
+                // Si ya existe un movimiento anulado para este acreedor, respetar la anulación.
+                if ($acreedorId !== null && in_array($acreedorId, $anulados, true)) continue;
                 $acreedor = $ord['acreedor_nombre'] ?? null;
                 $concepto = $ord['concepto'] ?? 'Orden de descuento';
                 $rows[] = [
@@ -912,7 +927,7 @@ class PlanillaSalariosService
                     'fecha_fin'    => null,
                     'dias'         => 0,
                     'monto'        => -$monto,
-                    'referencia_id'=> $ord['acreedor_id'] ?? null,
+                    'referencia_id'=> $acreedorId,
                     'created_at'   => now(),
                     'updated_at'   => now(),
                 ];
