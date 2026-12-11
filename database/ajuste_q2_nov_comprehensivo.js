@@ -30,7 +30,11 @@ const cfgRrhh = {
   ssl: { rejectUnauthorized: false },
 };
 
-const R = { COD: 0, HRS_FER_CNT: 9, VACACIONES: 12, LIQUIDO: 41 };
+const R = {
+  COD: 0, HRS_EXT_CNT: 7, HRS_NOCT_CNT: 8, HRS_FER_CNT: 9,
+  SAL_PROP: 10, VACACIONES: 12,
+  HRS_EXT_USD: 13, HRS_NOCT_USD: 14, LIQUIDO: 41
+};
 const n = v => (v === null || v === '' || v === undefined) ? 0 : parseFloat(v) || 0;
 
 // Alias: código DB → código en RRHH Excel
@@ -51,6 +55,10 @@ async function main() {
     rrhhMap[cod] = {
       fer:     n(row[R.HRS_FER_CNT]) > 0 ? 1 : 0,
       vac:     n(row[R.VACACIONES]),
+      he:      n(row[R.HRS_EXT_CNT]),
+      heUsd:   n(row[R.HRS_EXT_USD]),
+      noct:    n(row[R.HRS_NOCT_CNT]),
+      noctUsd: n(row[R.HRS_NOCT_USD]),
       liquido: n(row[R.LIQUIDO]),
     };
   }
@@ -64,6 +72,8 @@ async function main() {
   const lineasR = await pgRrhh.query(
     `SELECT pl.empleado_id, e.codigo,
             pl.dias_asueto, pl.salario_asueto, pl.vacaciones,
+            pl.horas_extras, pl.monto_horas_extras, pl.horas_extras_override,
+            pl.horas_nocturnas, pl.monto_nocturnidades,
             pl.salario_neto
      FROM planilla_lineas pl
      JOIN empleados e ON e.id = pl.empleado_id
@@ -81,16 +91,22 @@ async function main() {
     const rrhh = rrhhMap[rrhhCod];
     if (!rrhh) continue;
 
-    const dbFer   = parseInt(linea.dias_asueto) > 0 ? 1 : 0;
-    const dbVac   = parseFloat(linea.vacaciones || 0);
-    const dbNeto  = parseFloat(linea.salario_neto || 0);
+    const dbFer     = parseInt(linea.dias_asueto) > 0 ? 1 : 0;
+    const dbVac     = parseFloat(linea.vacaciones || 0);
+    const dbHe      = parseFloat(linea.horas_extras || 0);
+    const dbHeUsd   = parseFloat(linea.monto_horas_extras || 0);
+    const dbNoct    = parseFloat(linea.horas_nocturnas || 0);
+    const dbNoctUsd = parseFloat(linea.monto_nocturnidades || 0);
+    const dbNeto    = parseFloat(linea.salario_neto || 0);
 
-    // Verificar si hay alguna diferencia
-    const ferDiff  = dbFer !== rrhh.fer;
-    const vacDiff  = Math.abs(dbVac - rrhh.vac) > TOL;
-    const netoDiff = Math.abs(dbNeto - rrhh.liquido) > TOL;
+    // Verificar diferencias
+    const ferDiff    = dbFer !== rrhh.fer;
+    const vacDiff    = Math.abs(dbVac - rrhh.vac) > TOL;
+    const heDiff     = Math.abs(dbHe - rrhh.he) > TOL || Math.abs(dbHeUsd - rrhh.heUsd) > TOL;
+    const noctDiff   = Math.abs(dbNoct - rrhh.noct) > TOL || Math.abs(dbNoctUsd - rrhh.noctUsd) > TOL;
+    const netoDiff   = Math.abs(dbNeto - rrhh.liquido) > TOL;
 
-    if (!ferDiff && !vacDiff && !netoDiff) continue;
+    if (!ferDiff && !vacDiff && !heDiff && !noctDiff && !netoDiff) continue;
 
     cambios++;
     const cod = linea.codigo.padStart(4);
@@ -99,39 +115,43 @@ async function main() {
     const parts = [];
     if (ferDiff)  parts.push(`fer: ${dbFer}→${rrhh.fer}`);
     if (vacDiff)  parts.push(`vac: $${dbVac.toFixed(2)}→$${rrhh.vac.toFixed(2)}`);
+    if (heDiff)   parts.push(`he: ${dbHe}h→${rrhh.he}h ($${dbHeUsd.toFixed(2)}→$${rrhh.heUsd.toFixed(2)})`);
+    if (noctDiff) parts.push(`noct: ${dbNoct}h→${rrhh.noct}h ($${dbNoctUsd.toFixed(2)}→$${rrhh.noctUsd.toFixed(2)})`);
     if (netoDiff) parts.push(`neto: $${dbNeto.toFixed(2)}→$${rrhh.liquido.toFixed(2)}`);
     console.log(`  ${cod}  ${parts.join('  ')}`);
 
     if (!apply) continue;
 
-    if (ferDiff || vacDiff || netoDiff) {
-      let query, params;
+    // Construir UPDATE con todos los campos necesarios
+    const setFields = [];
+    const params = [];
+    let p = 1;
 
-      if (ferDiff && rrhh.fer === 0 && vacDiff && rrhh.vac > 0) {
-        // quitar asueto + añadir vacaciones (caso especial)
-        query = `UPDATE planilla_lineas SET dias_asueto=0, salario_asueto=0, vacaciones=$1, salario_neto=$2, updated_at=now()
-                 WHERE planilla_id=$3 AND empleado_id=$4 AND estado='activo'`;
-        params = [rrhh.vac, rrhh.liquido, PLANILLA_ID, linea.empleado_id];
-      } else if (ferDiff && rrhh.fer === 0) {
-        // quitar asueto
-        query = `UPDATE planilla_lineas SET dias_asueto=0, salario_asueto=0, salario_neto=$1, updated_at=now()
-                 WHERE planilla_id=$2 AND empleado_id=$3 AND estado='activo'`;
-        params = [rrhh.liquido, PLANILLA_ID, linea.empleado_id];
-      } else if (vacDiff && rrhh.vac > 0) {
-        // añadir vacaciones
-        query = `UPDATE planilla_lineas SET vacaciones=$1, salario_neto=$2, updated_at=now()
-                 WHERE planilla_id=$3 AND empleado_id=$4 AND estado='activo'`;
-        params = [rrhh.vac, rrhh.liquido, PLANILLA_ID, linea.empleado_id];
-      } else {
-        // solo ajuste de neto
-        query = `UPDATE planilla_lineas SET salario_neto=$1, updated_at=now()
-                 WHERE planilla_id=$2 AND empleado_id=$3 AND estado='activo'`;
-        params = [rrhh.liquido, PLANILLA_ID, linea.empleado_id];
-      }
-
-      await pgRrhh.query(query, params);
-      console.log(`    ✓ aplicado`);
+    if (ferDiff && rrhh.fer === 0) {
+      setFields.push(`dias_asueto=0, salario_asueto=0`);
+    } else if (ferDiff && rrhh.fer === 1) {
+      // asueto se maneja via mov_asueto, aquí solo el neto
     }
+    if (vacDiff) {
+      setFields.push(`vacaciones=$${p++}`); params.push(rrhh.vac);
+    }
+    if (heDiff) {
+      setFields.push(`horas_extras=$${p++}, monto_horas_extras=$${p++}, horas_extras_override=$${p++}`);
+      params.push(rrhh.he, rrhh.heUsd, rrhh.he > 0 ? rrhh.he : null);
+    }
+    if (noctDiff) {
+      setFields.push(`horas_nocturnas=$${p++}, monto_nocturnidades=$${p++}`);
+      params.push(rrhh.noct, rrhh.noctUsd);
+    }
+    setFields.push(`salario_neto=$${p++}`); params.push(rrhh.liquido);
+    setFields.push(`updated_at=now()`);
+    params.push(PLANILLA_ID, linea.empleado_id);
+
+    const query = `UPDATE planilla_lineas SET ${setFields.join(', ')}
+                   WHERE planilla_id=$${p++} AND empleado_id=$${p++} AND estado='activo'`;
+
+    await pgRrhh.query(query, params);
+    console.log(`    ✓ aplicado`);
   }
 
   console.log(`\n${'═'.repeat(50)}`);
