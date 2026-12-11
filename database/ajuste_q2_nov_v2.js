@@ -138,7 +138,8 @@ async function main() {
       params.push(rrhh.he, rrhh.heUsd, heOv);
     }
     if (noctDiff) {
-      const noctOv = rrhh.noct > 0 ? rrhh.noct : null;
+      // override=0 cuando RRHH quiere 0 (no null, porque null = usar automático)
+      const noctOv = rrhh.noct > 0 ? rrhh.noct : 0;
       setFields.push(`horas_nocturnas=$${p++}, monto_nocturnidades=$${p++}, horas_nocturnas_override=$${p++}`);
       params.push(rrhh.noct, rrhh.noctUsd, noctOv);
     }

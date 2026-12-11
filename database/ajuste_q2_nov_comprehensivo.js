@@ -140,8 +140,10 @@ async function main() {
       params.push(rrhh.he, rrhh.heUsd, rrhh.he > 0 ? rrhh.he : null);
     }
     if (noctDiff) {
-      setFields.push(`horas_nocturnas=$${p++}, monto_nocturnidades=$${p++}`);
-      params.push(rrhh.noct, rrhh.noctUsd);
+      // override=0 cuando RRHH quiere 0 (no null, porque null = usar automático)
+      const noctOv = rrhh.noct > 0 ? rrhh.noct : 0;
+      setFields.push(`horas_nocturnas=$${p++}, monto_nocturnidades=$${p++}, horas_nocturnas_override=$${p++}`);
+      params.push(rrhh.noct, rrhh.noctUsd, noctOv);
     }
     setFields.push(`salario_neto=$${p++}`); params.push(rrhh.liquido);
     setFields.push(`updated_at=now()`);
