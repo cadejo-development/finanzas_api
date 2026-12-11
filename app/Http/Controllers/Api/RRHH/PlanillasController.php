@@ -2031,6 +2031,27 @@ class PlanillasController extends RRHHBaseController
                     $this->ajustarLineaTrasMov($id, (int) $eidAdj);
                 }
 
+                // Corregir otros_descuentos para empleados cuya orden_descuento fue anulada
+                // manualmente: calcularLinea() no lee movimientos, así que el campo queda stale
+                // sin este ajuste.
+                $idsOrdenAnulada = DB::connection('rrhh')
+                    ->table('planilla_movimientos')
+                    ->where('planilla_id', $id)
+                    ->where('estado', 'anulado')
+                    ->where('tipo', 'orden_descuento')
+                    ->when(!empty($exclusionesIds), fn($q) => $q->whereNotIn('empleado_id', $exclusionesIds))
+                    ->pluck('empleado_id')
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                $yaAjustados = array_merge($idsConManuales, $idsAsuetoAnulado);
+                foreach ($idsOrdenAnulada as $eidAdj) {
+                    if (!in_array((int) $eidAdj, array_map('intval', $yaAjustados), true)) {
+                        $this->ajustarLineaTrasMov($id, (int) $eidAdj);
+                    }
+                }
+
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
                 DB::connection('rrhh')->rollBack();
