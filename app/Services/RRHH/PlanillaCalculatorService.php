@@ -10,9 +10,9 @@ use Illuminate\Support\Facades\DB;
  * Aplica las tasas laborales de El Salvador (2024/2025):
  *   AFP empleado  7.25%   (tope quincenal configurable)
  *   AFP patronal  8.75%   (mismo tope)
- *   ISSS empleado 3.0%    (tope quincenal configurable, max $30/mes compartido entre Q1+Q2)
+ *   ISSS empleado 3.0%    (base tope $500 en Q1; $1,000 en el mes: Q2 completa el mes)
  *   ISSS patronal 7.5%    (mismo tope)
- *   INCAF      1.0%    (sin tope, solo patronal)
+ *   INCAF         1.0%    (mismo tope que ISSS, solo patronal)
  *   Renta (ISR)   tabla quincenal vigente en DB
  *
  * Convención de días: El Salvador usa el estándar de 30 días/mes.
@@ -23,8 +23,8 @@ class PlanillaCalculatorService
     /** Días estándar por quincena (30-day month standard, El Salvador). */
     public const DIAS_QUINCENA = 15;
 
-    public const  ISSS_MAX_MES  = 30.00; // máximo descuento ISSS empleado por mes (Art. 29 Ley ISSS)
-    private const INCAF_MAX_PAT = 5.00;  // máximo aporte INCAF patronal por quincena ($10/mes → $5/quinc)
+    /** Tope de base ISSS/INCAF por quincena si planilla_config no trae isss_tope_quincenal ($1,000/mes). */
+    private const ISSS_TOPE_QUINCENAL_DEFAULT = 500.00;
 
     // Caché estático a nivel de request (sin depender del driver de caché de Laravel)
     private static array $configCache = [];
@@ -172,42 +172,53 @@ class PlanillaCalculatorService
     }
 
     /**
-     * ISSS descuento empleado.
-     * El tope es $30/mes (Art. 29 Ley ISSS). Si se pasa $isssQ1 (lo ya cobrado
-     * en la primera quincena del mismo mes), el máximo de esta quincena es
-     * max(0, $30 - $isssQ1). Sin $isssQ1 (o Q1) se permite hasta $30.
+     * ISSS e INCAF con tope de base MENSUAL ($1,000 = 2 × isss_tope_quincenal), igual que BRILO
+     * y que la Planilla Única (que se reporta por mes):
+     *   Q1 (o $q1 = null):  pct × min(base, tope_quincenal)
+     *   Q2 con datos de Q1: pct × min(baseQ1 + baseQ2, 2 × tope_quincenal) − lo cobrado en Q1
+     * Así la Q2 completa el mes: si en Q1 ganó menos de $500, en Q2 se cobra hasta llegar a $30.
+     *
+     * @param  array|null $q1  ['base' => gravado Q1, 'cobrado' => monto de este concepto en Q1]
      */
-    public function calcularISSSEmpleado(float $salario, float $isssQ1 = 0.0): float
+    private function cargaConTopeMensual(float $base, float $pct, ?array $q1): float
     {
-        $cfg      = $this->getConfig();
-        $pct      = ($cfg['isss_empleado_porcentaje'] ?? 3.00) / 100;
-        // El tope es de cotización mensual ($30), no de base quincenal.
-        // Se calcula sobre todos los ingresos del período; el límite mensual
-        // se respeta restando lo ya cobrado en Q1.
-        $calc     = $this->cc($salario * $pct);
-        $maxQuinc = max(0.0, self::ISSS_MAX_MES - $isssQ1);
-        return $this->cc(min($calc, $maxQuinc));
+        $tope = (float) ($this->getConfig()['isss_tope_quincenal'] ?? self::ISSS_TOPE_QUINCENAL_DEFAULT);
+        if ($q1 === null) {
+            return $this->cc(min(max($base, 0.0), $tope) * $pct);
+        }
+        $baseMes = min(max($base + (float) ($q1['base'] ?? 0.0), 0.0), 2 * $tope);
+        $mes     = $this->cc($baseMes * $pct);
+        return $this->cc(max(0.0, $mes - (float) ($q1['cobrado'] ?? 0.0)));
     }
 
     /**
-     * ISSS aporte patronal.
+     * Datos de Q1 para un concepto, en el formato que espera cargaConTopeMensual().
+     * $q1 = ['base', 'isss_empleado', 'isss_patronal', 'insaforp_patronal'] o null.
      */
-    public function calcularISSSPatronal(float $salario): float
+    private function q1Concepto(?array $q1, string $campo): ?array
     {
-        $cfg = $this->getConfig();
-        $pct = ($cfg['isss_patronal_porcentaje'] ?? 7.50) / 100;
-        return $this->cc($salario * $pct);
+        return $q1 === null ? null : ['base' => (float) ($q1['base'] ?? 0.0), 'cobrado' => (float) ($q1[$campo] ?? 0.0)];
     }
 
-    /**
-     * INCAF aporte patronal (1%, tope $5 por quincena = $10/mes).
-     */
-    public function calcularINCAF(float $salario): float
+    /** ISSS descuento empleado (3%). Ver cargaConTopeMensual(). */
+    public function calcularISSSEmpleado(float $salario, ?array $q1 = null): float
     {
-        $cfg  = $this->getConfig();
-        $pct  = ($cfg['insaforp_patronal_porcentaje'] ?? 1.00) / 100;
-        $calc = $this->cc($salario * $pct);
-        return $this->cc(min($calc, self::INCAF_MAX_PAT));
+        $pct = ($this->getConfig()['isss_empleado_porcentaje'] ?? 3.00) / 100;
+        return $this->cargaConTopeMensual($salario, $pct, $this->q1Concepto($q1, 'isss_empleado'));
+    }
+
+    /** ISSS aporte patronal (7.5%). Ver cargaConTopeMensual(). */
+    public function calcularISSSPatronal(float $salario, ?array $q1 = null): float
+    {
+        $pct = ($this->getConfig()['isss_patronal_porcentaje'] ?? 7.50) / 100;
+        return $this->cargaConTopeMensual($salario, $pct, $this->q1Concepto($q1, 'isss_patronal'));
+    }
+
+    /** INCAF aporte patronal (1%, mismo tope que ISSS). Ver cargaConTopeMensual(). */
+    public function calcularINCAF(float $salario, ?array $q1 = null): float
+    {
+        $pct = ($this->getConfig()['insaforp_patronal_porcentaje'] ?? 1.00) / 100;
+        return $this->cargaConTopeMensual($salario, $pct, $this->q1Concepto($q1, 'insaforp_patronal'));
     }
 
     /**
@@ -283,6 +294,9 @@ class PlanillaCalculatorService
      * @param float $extrasGravados    Suma de ingresos gravados adicionales al salario proporcional
      *                                 (asueto + horas extras + nocturnidades + prima vacaciones + otros).
      *                                 AFP, ISSS y Renta se calculan sobre (salarioProp + bonif + extrasGravados).
+     * @param array|null $q1Cargas     Solo en Q2: datos de la Q1 del mismo mes
+     *                                 ['base', 'isss_empleado', 'isss_patronal', 'insaforp_patronal']
+     *                                 para aplicar el tope mensual de ISSS/INCAF. null en Q1.
      * @return array
      */
     public function calcularPlanillaEmpleado(
@@ -295,7 +309,7 @@ class PlanillaCalculatorService
         float $extrasGravados = 0.0,
         bool   $usaIpsfa = false,
         bool   $sinPension = false,
-        float  $isssQ1 = 0.0,
+        ?array $q1Cargas = null,
         ?float $baseRentaQ1 = null,
         ?float $rentaQ1Paid = null
     ): array {
@@ -333,7 +347,7 @@ class PlanillaCalculatorService
         } else {
             $afpEmp = $this->calcularAFPEmpleado($totalGravado);
         }
-        $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado, $isssQ1);
+        $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado, $q1Cargas);
 
         // Renta = sobre (total gravado − AFP − ISSS) — Art. 29 Ley ISR El Salvador
         // No aplicar cc() aquí: la resta de valores 2dp puede quedar ligeramente arriba
@@ -375,8 +389,8 @@ class PlanillaCalculatorService
         } else {
             $afpPat = $this->calcularAFPPatronal($totalGravado);
         }
-        $isssPat     = $esPensionado ? 0.0 : $this->calcularISSSPatronal($totalGravado);
-        $insaforpPat = $this->calcularINCAF($totalGravado);
+        $isssPat     = $esPensionado ? 0.0 : $this->calcularISSSPatronal($totalGravado, $q1Cargas);
+        $insaforpPat = $this->calcularINCAF($totalGravado, $q1Cargas);
         $totalPat    = $this->cc($afpPat + $isssPat + $insaforpPat);
         $costoTotal  = $this->cc($totalGravado + $totalPat);
 

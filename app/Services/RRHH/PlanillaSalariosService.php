@@ -280,7 +280,7 @@ class PlanillaSalariosService
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
         $usaIpsfa   = isset($ctx['ipsfaSet'][$eid]);
         $sinPension = isset($ctx['sinPensionSet'][$eid]);
-        $isssQ1      = (float) ($ctx['isssQ1Map'][$eid] ?? 0.0);
+        $cargasQ1    = $ctx['cargasQ1Map'][$eid] ?? null;
         $rentaQ1Dat  = $ctx['rentaQ1Data'][$eid] ?? null;
         $resultado = $this->calc->calcularPlanillaEmpleado(
             $salBase, (float) $diasLab, $diasQuincena,
@@ -290,7 +290,7 @@ class PlanillaSalariosService
             $extrasGravados,
             $usaIpsfa,
             $sinPension,
-            $isssQ1,
+            $cargasQ1,
             $rentaQ1Dat ? $rentaQ1Dat['base_renta_q1'] : null,
             $rentaQ1Dat ? $rentaQ1Dat['renta']         : null
         );
@@ -398,9 +398,9 @@ class PlanillaSalariosService
             'bonificacionesMap' => $this->getBonificacionesMap($empIds, $fechaInicio, $fechaFin),
             'ipsfaSet'          => $this->getIpsfaEmpleadosSet($empIds),
             'sinPensionSet'     => $this->getSinPensionEmpleadosSet($empIds),
-            // ISSS pagado en Q1 del mismo mes — solo relevante para Q2 (tope mensual $30)
-            'isssQ1Map'         => $quincena === 2
-                ? $this->getIsssQ1Map($empIds, $anio, $mes)
+            // Base e ISSS/INCAF de Q1 del mismo mes — solo Q2 (tope mensual de base $1,000)
+            'cargasQ1Map'       => $quincena === 2
+                ? $this->getCargasQ1Map($empIds, $anio, $mes)
                 : [],
             // Renta y base gravable de Q1 — para ISR mensual acumulado en Q2
             'rentaQ1Data'       => $quincena === 2
@@ -478,10 +478,23 @@ class PlanillaSalariosService
     }
 
     /**
-     * Retorna el ISSS empleado cobrado en la Q1 del mismo mes, keyed por empleado_id.
-     * Se usa para respetar el tope mensual de $30 al calcular Q2.
+     * Base gravada de una línea de planilla (mismos componentes que totalGravado).
+     * Usado para la base ISSS/INCAF de Q1 en el tope mensual.
      */
-    private function getIsssQ1Map(array $empIds, int $anio, int $mes): array
+    public const SQL_GRAVADO_LINEA = "(pl.salario_proporcional
+                 + COALESCE(pl.bonificaciones,0)
+                 + COALESCE(pl.monto_horas_extras,0)
+                 + COALESCE(pl.monto_nocturnidades,0)
+                 + COALESCE(pl.salario_asueto,0)
+                 + COALESCE(pl.vacaciones,0)
+                 + COALESCE(pl.comisiones,0))";
+
+    /**
+     * Datos de la Q1 del mismo mes para aplicar el tope MENSUAL de ISSS/INCAF en Q2,
+     * keyed por empleado_id: ['base', 'isss_empleado', 'isss_patronal', 'insaforp_patronal'].
+     * Empleados sin Q1 (ingresos de la Q2) no aparecen → se calculan con tope quincenal.
+     */
+    public function getCargasQ1Map(array $empIds, int $anio, int $mes): array
     {
         if (empty($empIds)) return [];
         $rows = DB::connection('rrhh')
@@ -493,11 +506,17 @@ class PlanillaSalariosService
             ->where('p.quincena', 1)
             ->where('p.tipo_planilla', 'salarios')
             ->where('pl.estado', 'activo')
-            ->select('pl.empleado_id', 'pl.isss_empleado')
+            ->selectRaw('pl.empleado_id, pl.isss_empleado, pl.isss_patronal, pl.insaforp_patronal, '
+                . self::SQL_GRAVADO_LINEA . ' AS base_q1')
             ->get();
         $map = [];
         foreach ($rows as $row) {
-            $map[(int) $row->empleado_id] = (float) ($row->isss_empleado ?? 0.0);
+            $map[(int) $row->empleado_id] = [
+                'base'              => (float) ($row->base_q1 ?? 0.0),
+                'isss_empleado'     => (float) ($row->isss_empleado ?? 0.0),
+                'isss_patronal'     => (float) ($row->isss_patronal ?? 0.0),
+                'insaforp_patronal' => (float) ($row->insaforp_patronal ?? 0.0),
+            ];
         }
         return $map;
     }
