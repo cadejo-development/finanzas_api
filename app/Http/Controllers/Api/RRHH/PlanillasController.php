@@ -1943,6 +1943,24 @@ class PlanillasController extends RRHHBaseController
                     $this->ajustarLineaTrasMov($id, (int) $eidAdj);
                 }
 
+                // Corregir asueto para empleados cuyo movimiento fue anulado manualmente:
+                // calcularLinea() lo recalcula desde horarios sin consultar movimientos anulados,
+                // ajustarLineaTrasMov() lo pone en 0 al ver que no hay movimiento activo.
+                $idsAsuetoAnulado = DB::connection('rrhh')
+                    ->table('planilla_movimientos')
+                    ->where('planilla_id', $id)
+                    ->where('estado', 'anulado')
+                    ->where('tipo', 'asueto')
+                    ->whereNotIn('empleado_id', $idsConManuales)
+                    ->pluck('empleado_id')
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                foreach ($idsAsuetoAnulado as $eidAdj) {
+                    $this->ajustarLineaTrasMov($id, (int) $eidAdj);
+                }
+
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
                 DB::connection('rrhh')->rollBack();
