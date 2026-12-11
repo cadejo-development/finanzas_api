@@ -1304,11 +1304,27 @@ class PlanillasController extends RRHHBaseController
                 ->where('id', $eid)
                 ->select('salario_base', 'es_pensionado')
                 ->first();
+            // Tope ISSS mensual — si es Q2, leer el ISSS de Q1
+            $planillaObjPrev = Planilla::findOrFail($planillaId);
+            $isssQ1Prev = 0.0;
+            if ((int) $planillaObjPrev->quincena === 2) {
+                $isssQ1PrevRow = DB::connection('rrhh')
+                    ->table('planilla_lineas as pl')
+                    ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
+                    ->where('pl.empleado_id', $eid)
+                    ->where('p.anio', $planillaObjPrev->anio)
+                    ->where('p.mes', $planillaObjPrev->mes)
+                    ->where('p.quincena', 1)
+                    ->where('p.tipo_planilla', 'salarios')
+                    ->where('pl.estado', 'activo')
+                    ->value('pl.isss_empleado');
+                $isssQ1Prev = (float) ($isssQ1PrevRow ?? 0.0);
+            }
             $base = $this->calc->calcularPlanillaEmpleado(
                 (float) ($empRow->salario_base ?? 0),
                 $diasOverride,
                 (int) $linea->dias_quincena,
-                [], []
+                [], [], false, 0.0, false, false, $isssQ1Prev
             );
             // Actualizar en memoria para que el cálculo de totalDesc use los valores nuevos
             $linea->dias_laborados       = $diasOverride;
@@ -1407,8 +1423,24 @@ class PlanillasController extends RRHHBaseController
             $salAsueto + $montoExtras + $montoNoct + $montoVacac + $comisiones, 2
         );
 
+        // Tope ISSS mensual $30 — si es Q2, descontar lo ya pagado en Q1
+        $isssQ1 = 0.0;
+        if ((int) $planillaObj->quincena === 2) {
+            $isssQ1Row = DB::connection('rrhh')
+                ->table('planilla_lineas as pl')
+                ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
+                ->where('pl.empleado_id', $eid)
+                ->where('p.anio', $planillaObj->anio)
+                ->where('p.mes', $planillaObj->mes)
+                ->where('p.quincena', 1)
+                ->where('p.tipo_planilla', 'salarios')
+                ->where('pl.estado', 'activo')
+                ->value('pl.isss_empleado');
+            $isssQ1 = (float) ($isssQ1Row ?? 0.0);
+        }
+
         $afpEmp   = $this->calc->calcularAFPEmpleado($totalGravado);
-        $isssEmp  = $esPensionadoEmp ? 0.0 : $this->calc->calcularISSSEmpleado($totalGravado);
+        $isssEmp  = $esPensionadoEmp ? 0.0 : $this->calc->calcularISSSEmpleado($totalGravado, $isssQ1);
         $baseRenta = round($totalGravado - $afpEmp - $isssEmp, 2);
         $renta    = $this->calc->calcularRenta($baseRenta);
 

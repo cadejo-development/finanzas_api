@@ -280,6 +280,7 @@ class PlanillaSalariosService
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
         $usaIpsfa   = isset($ctx['ipsfaSet'][$eid]);
         $sinPension = isset($ctx['sinPensionSet'][$eid]);
+        $isssQ1     = (float) ($ctx['isssQ1Map'][$eid] ?? 0.0);
         $resultado = $this->calc->calcularPlanillaEmpleado(
             $salBase, (float) $diasLab, $diasQuincena,
             $ordenesEmp,
@@ -287,7 +288,8 @@ class PlanillaSalariosService
             $esPensionado,
             $extrasGravados,
             $usaIpsfa,
-            $sinPension
+            $sinPension,
+            $isssQ1
         );
 
         // Poblar campos de extras para display/auditoría
@@ -393,6 +395,10 @@ class PlanillaSalariosService
             'bonificacionesMap' => $this->getBonificacionesMap($empIds, $fechaInicio, $fechaFin),
             'ipsfaSet'          => $this->getIpsfaEmpleadosSet($empIds),
             'sinPensionSet'     => $this->getSinPensionEmpleadosSet($empIds),
+            // ISSS pagado en Q1 del mismo mes — solo relevante para Q2 (tope mensual $30)
+            'isssQ1Map'         => $quincena === 2
+                ? $this->getIsssQ1Map($empIds, $anio, $mes)
+                : [],
         ];
     }
 
@@ -427,6 +433,31 @@ class PlanillaSalariosService
             ->pluck('empleado_id')
             ->toArray();
         return array_flip($rows);
+    }
+
+    /**
+     * Retorna el ISSS empleado cobrado en la Q1 del mismo mes, keyed por empleado_id.
+     * Se usa para respetar el tope mensual de $30 al calcular Q2.
+     */
+    private function getIsssQ1Map(array $empIds, int $anio, int $mes): array
+    {
+        if (empty($empIds)) return [];
+        $rows = DB::connection('rrhh')
+            ->table('planilla_lineas as pl')
+            ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
+            ->whereIn('pl.empleado_id', $empIds)
+            ->where('p.anio', $anio)
+            ->where('p.mes', $mes)
+            ->where('p.quincena', 1)
+            ->where('p.tipo_planilla', 'salarios')
+            ->where('pl.estado', 'activo')
+            ->select('pl.empleado_id', 'pl.isss_empleado')
+            ->get();
+        $map = [];
+        foreach ($rows as $row) {
+            $map[(int) $row->empleado_id] = (float) ($row->isss_empleado ?? 0.0);
+        }
+        return $map;
     }
 
     // ─── Resolución de empleados elegibles ────────────────────────────────────

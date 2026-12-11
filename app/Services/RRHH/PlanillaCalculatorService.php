@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\DB;
  * Aplica las tasas laborales de El Salvador (2024/2025):
  *   AFP empleado  7.25%   (tope quincenal configurable)
  *   AFP patronal  8.75%   (mismo tope)
- *   ISSS empleado 3.0%    (tope quincenal configurable, max $15)
+ *   ISSS empleado 3.0%    (tope quincenal configurable, max $30/mes compartido entre Q1+Q2)
  *   ISSS patronal 7.5%    (mismo tope)
  *   INCAF      1.0%    (sin tope, solo patronal)
  *   Renta (ISR)   tabla quincenal vigente en DB
@@ -23,7 +23,7 @@ class PlanillaCalculatorService
     /** Días estándar por quincena (30-day month standard, El Salvador). */
     public const DIAS_QUINCENA = 15;
 
-    private const ISSS_MAX_EMP  = 15.00; // máximo descuento ISSS empleado por quincena ($30/mes → $15/quinc)
+    public const  ISSS_MAX_MES  = 30.00; // máximo descuento ISSS empleado por mes (Art. 29 Ley ISSS)
     private const INCAF_MAX_PAT = 5.00;  // máximo aporte INCAF patronal por quincena ($10/mes → $5/quinc)
 
     // Caché estático a nivel de request (sin depender del driver de caché de Laravel)
@@ -172,15 +172,19 @@ class PlanillaCalculatorService
     }
 
     /**
-     * ISSS descuento empleado (máx $15 por quincena).
+     * ISSS descuento empleado.
+     * El tope es $30/mes (Art. 29 Ley ISSS). Si se pasa $isssQ1 (lo ya cobrado
+     * en la primera quincena del mismo mes), el máximo de esta quincena es
+     * max(0, $30 - $isssQ1). Sin $isssQ1 (o Q1) se permite hasta $30.
      */
-    public function calcularISSSEmpleado(float $salario): float
+    public function calcularISSSEmpleado(float $salario, float $isssQ1 = 0.0): float
     {
-        $cfg  = $this->getConfig();
-        $tope = $cfg['isss_tope_quincenal'] ?? 500.00;
-        $pct  = ($cfg['isss_empleado_porcentaje'] ?? 3.00) / 100;
-        $calc = $this->cc(min($salario, $tope) * $pct);
-        return $this->cc(min($calc, self::ISSS_MAX_EMP));
+        $cfg      = $this->getConfig();
+        $tope     = $cfg['isss_tope_quincenal'] ?? 500.00;
+        $pct      = ($cfg['isss_empleado_porcentaje'] ?? 3.00) / 100;
+        $calc     = $this->cc(min($salario, $tope) * $pct);
+        $maxQuinc = max(0.0, self::ISSS_MAX_MES - $isssQ1);
+        return $this->cc(min($calc, $maxQuinc));
     }
 
     /**
@@ -264,7 +268,8 @@ class PlanillaCalculatorService
         bool  $esPensionado = false,
         float $extrasGravados = 0.0,
         bool  $usaIpsfa = false,
-        bool  $sinPension = false
+        bool  $sinPension = false,
+        float $isssQ1 = 0.0
     ): array {
         // Quincenal = mensual / 2 (estándar 30 días/mes)
         $salarioBase = $this->cc($salarioMensual / 2);
@@ -300,7 +305,7 @@ class PlanillaCalculatorService
         } else {
             $afpEmp = $this->calcularAFPEmpleado($totalGravado);
         }
-        $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado);
+        $isssEmp = $esPensionado ? 0.0 : $this->calcularISSSEmpleado($totalGravado, $isssQ1);
 
         // Renta = sobre (total gravado − AFP − ISSS) — Art. 29 Ley ISR El Salvador
         // No aplicar cc() aquí: la resta de valores 2dp puede quedar ligeramente arriba
