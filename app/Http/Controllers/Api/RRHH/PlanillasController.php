@@ -1372,6 +1372,13 @@ class PlanillasController extends RRHHBaseController
             }
         }
 
+        // Si no hubo movimientos activos de noct pero la línea tiene un override guardado,
+        // preservarlo — fue puesto por calcularLinea con noctOverride y no debe borrarse.
+        $hasNoctMovs = $movs->where('tipo', 'nocturnidad')->isNotEmpty();
+        if ($horasNoct === 0.0 && !$hasNoctMovs && $linea->horas_nocturnas_override !== null) {
+            $horasNoct = (float) $linea->horas_nocturnas_override;
+        }
+
         // bonificaciones = sistema (re-leído de la tabla fuente) + manuales desde movimientos
         $planillaObj = Planilla::findOrFail($planillaId);
         $fechaIn     = Carbon::parse($planillaObj->fecha_inicio);
@@ -1383,8 +1390,16 @@ class PlanillasController extends RRHHBaseController
         // Recalcular AFP/ISSS/Renta sobre el total gravable real del período.
         // Comisiones, bonificaciones (auto+manual), asueto, extras, noct y vacaciones
         // son todos gravados — se incluyen en la base antes de calcular descuentos de ley.
-        $esPensionadoEmp = (bool) DB::connection('pgsql')
-            ->table('empleados')->where('id', $eid)->value('es_pensionado');
+        $empRow = DB::connection('pgsql')
+            ->table('empleados')->where('id', $eid)->select('es_pensionado', 'salario_base')->first();
+        $esPensionadoEmp = (bool) ($empRow->es_pensionado ?? false);
+        $salBase         = (float) ($empRow->salario_base ?? 0);
+
+        // Recalcular monto noct con el salario_base real (el que tenía la línea puede ser 0
+        // si el snapshot no recreó el movimiento pero el override sí tiene horas).
+        if ($horasNoct > 0) {
+            $montoNoct = $this->svc->montoNocturnidades($salBase, $horasNoct);
+        }
 
         $totalGravado = round(
             (float) $linea->salario_proporcional + $totalBonif +
