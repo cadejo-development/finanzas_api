@@ -398,6 +398,8 @@ class PlanillasController extends RRHHBaseController
                 'afp_patronal'              => (float) $l->afp_patronal,
                 'afp_patronal_confia'       => str_contains($afpEntidad, 'CONFIA') || str_contains($afpEntidad, 'CONFÍA') || ($afpEntidad === '' && (float) $l->afp_patronal > 0) ? (float) $l->afp_patronal : 0.0,
                 'afp_patronal_crecer'       => str_contains($afpEntidad, 'CRECER') ? (float) $l->afp_patronal : 0.0,
+                // IPSFA patronal se paga por separado de las AFP (gasto 43010149)
+                'afp_patronal_ipsfa'        => str_contains($afpEntidad, 'IPSFA') ? (float) $l->afp_patronal : 0.0,
                 'isss_patronal'             => (float) $l->isss_patronal,
                 'insaforp'                  => (float) $l->insaforp_patronal,
                 'total_patronal'            => (float) $l->total_patronal,
@@ -434,6 +436,7 @@ class PlanillasController extends RRHHBaseController
                     'total_afp_patronal'          => $filas->sum('afp_patronal'),
                     'total_afp_patronal_confia'   => $filas->sum('afp_patronal_confia'),
                     'total_afp_patronal_crecer'   => $filas->sum('afp_patronal_crecer'),
+                    'total_afp_patronal_ipsfa'    => $filas->sum('afp_patronal_ipsfa'),
                     'total_isss_patronal'         => $filas->sum('isss_patronal'),
                     'total_insaforp'        => $filas->sum('insaforp'),
                     'total_neto'            => $filas->sum('salario_neto'),
