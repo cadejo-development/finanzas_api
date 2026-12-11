@@ -1372,10 +1372,10 @@ class PlanillasController extends RRHHBaseController
             }
         }
 
-        // Si no hubo movimientos activos de noct pero la línea tiene un override guardado,
-        // preservarlo — fue puesto por calcularLinea con noctOverride y no debe borrarse.
-        $hasNoctMovs = $movs->where('tipo', 'nocturnidad')->isNotEmpty();
-        if ($horasNoct === 0.0 && !$hasNoctMovs && $linea->horas_nocturnas_override !== null) {
+        // Si los movimientos de noct acumulan 0h (el snapshot los crea con dias=0 cuando no
+        // hay aprobaciones externas) pero la línea tiene un override > 0, respetar el override.
+        // Esto evita que asueto_manual u otros manuales borren noct al llamar ajustarLineaTrasMov.
+        if ($horasNoct === 0.0 && ((float) ($linea->horas_nocturnas_override ?? 0)) > 0) {
             $horasNoct = (float) $linea->horas_nocturnas_override;
         }
 
