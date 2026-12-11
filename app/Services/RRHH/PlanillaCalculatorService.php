@@ -180,9 +180,11 @@ class PlanillaCalculatorService
     public function calcularISSSEmpleado(float $salario, float $isssQ1 = 0.0): float
     {
         $cfg      = $this->getConfig();
-        $tope     = $cfg['isss_tope_quincenal'] ?? 500.00;
         $pct      = ($cfg['isss_empleado_porcentaje'] ?? 3.00) / 100;
-        $calc     = $this->cc(min($salario, $tope) * $pct);
+        // El tope es de cotización mensual ($30), no de base quincenal.
+        // Se calcula sobre todos los ingresos del período; el límite mensual
+        // se respeta restando lo ya cobrado en Q1.
+        $calc     = $this->cc($salario * $pct);
         $maxQuinc = max(0.0, self::ISSS_MAX_MES - $isssQ1);
         return $this->cc(min($calc, $maxQuinc));
     }
@@ -192,10 +194,9 @@ class PlanillaCalculatorService
      */
     public function calcularISSSPatronal(float $salario): float
     {
-        $cfg  = $this->getConfig();
-        $tope = $cfg['isss_tope_quincenal'] ?? 500.00;
-        $pct  = ($cfg['isss_patronal_porcentaje'] ?? 7.50) / 100;
-        return $this->cc(min($salario, $tope) * $pct);
+        $cfg = $this->getConfig();
+        $pct = ($cfg['isss_patronal_porcentaje'] ?? 7.50) / 100;
+        return $this->cc($salario * $pct);
     }
 
     /**
