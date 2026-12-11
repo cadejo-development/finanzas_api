@@ -1437,13 +1437,10 @@ class PlanillasController extends RRHHBaseController
             $update['salario_proporcional'] = $linea->salario_proporcional;
         }
 
-        // Si hay movimientos de HE activos, persistir como override para que
-        // el próximo recalculate lo respete en vez de recalcular desde aprobaciones.
-        $update['horas_extras_override'] = $horasExtras > 0 ? round($horasExtras, 2) : null;
-
-        if ($horasNoct > 0) {
-            $update['horas_nocturnas'] = round($horasNoct, 2);
-        }
+        // Si hay movimientos de HE/noct activos, persistir como override para que
+        // el próximo recalculate los respete en vez de recalcular desde aprobaciones.
+        $update['horas_extras_override']    = $horasExtras > 0 ? round($horasExtras, 2) : null;
+        $update['horas_nocturnas_override'] = $horasNoct   > 0 ? round($horasNoct,   2) : null;
 
         $linea->update($update);
     }
