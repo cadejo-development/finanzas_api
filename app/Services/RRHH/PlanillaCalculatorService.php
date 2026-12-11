@@ -211,6 +211,31 @@ class PlanillaCalculatorService
     }
 
     /**
+     * Renta (ISR) para Q2, calculada de forma mensual acumulada.
+     * ISR_mes = renta(baseRentaQ1 + baseRentaQ2); ISR_Q2 = max(0, ISR_mes - rentaQ1).
+     * Si no hay datos de Q1 (empleado nuevo o Q1 sin renta), cae en cálculo quincenal normal.
+     */
+    public function calcularRentaQ2(float $baseRentaQ2, float $baseRentaQ1, float $rentaQ1Paid): float
+    {
+        // Tabla mensual (umbrales ≈ 2× quincenal; mismas tasas; cuota_fija derivada del límite inferior).
+        // No aplica epsilon para 10% — RRHH usa ceil simple. Puede ser negativo (crédito Q2).
+        $mesBase = $baseRentaQ1 + $baseRentaQ2;
+        if ($mesBase <= 550.00) {
+            $isrMensual = 0.0;
+        } elseif ($mesBase <= 895.24) {
+            $rawCents   = ($mesBase - 550.00) * 0.10 * 100;
+            $isrMensual = 17.67 + (int) ceil($rawCents) / 100;
+        } elseif ($mesBase <= 2038.10) {
+            $rawCents   = ($mesBase - 895.24) * 0.20 * 100;
+            $isrMensual = 60.00 + (int) ceil($rawCents) / 100;
+        } else {
+            $rawCents   = ($mesBase - 2038.10) * 0.30 * 100;
+            $isrMensual = 288.58 + (int) ceil($rawCents) / 100;
+        }
+        return $this->cc($isrMensual - $rentaQ1Paid);
+    }
+
+    /**
      * Renta (ISR quincenal) sobre base gravable.
      * base_gravable = salario_proporcional - afp_empleado  (Art. 33 Ley ISR)
      */
@@ -268,9 +293,11 @@ class PlanillaCalculatorService
         array $bonificaciones = [],
         bool  $esPensionado = false,
         float $extrasGravados = 0.0,
-        bool  $usaIpsfa = false,
-        bool  $sinPension = false,
-        float $isssQ1 = 0.0
+        bool   $usaIpsfa = false,
+        bool   $sinPension = false,
+        float  $isssQ1 = 0.0,
+        ?float $baseRentaQ1 = null,
+        ?float $rentaQ1Paid = null
     ): array {
         // Quincenal = mensual / 2 (estándar 30 días/mes)
         $salarioBase = $this->cc($salarioMensual / 2);
@@ -315,7 +342,9 @@ class PlanillaCalculatorService
         // la tabla de renta para redondear correctamente el tramo. Excel no aplica
         // ROUND intermedio a esta diferencia, así que tampoco nosotros.
         $baseRenta = $totalGravado - $afpEmp - $isssEmp;
-        $renta     = $this->calcularRenta($baseRenta);
+        $renta = ($baseRentaQ1 !== null && $rentaQ1Paid !== null)
+            ? $this->calcularRentaQ2($baseRenta, $baseRentaQ1, $rentaQ1Paid)
+            : $this->calcularRenta($baseRenta);
 
         // Órdenes de descuento
         $otrosDesc    = 0.0;

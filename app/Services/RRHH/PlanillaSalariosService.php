@@ -280,7 +280,8 @@ class PlanillaSalariosService
         $ordenesEmp = $diasLab > 0 ? ($ctx['ordenesMap'][$eid] ?? []) : [];
         $usaIpsfa   = isset($ctx['ipsfaSet'][$eid]);
         $sinPension = isset($ctx['sinPensionSet'][$eid]);
-        $isssQ1     = (float) ($ctx['isssQ1Map'][$eid] ?? 0.0);
+        $isssQ1      = (float) ($ctx['isssQ1Map'][$eid] ?? 0.0);
+        $rentaQ1Dat  = $ctx['rentaQ1Data'][$eid] ?? null;
         $resultado = $this->calc->calcularPlanillaEmpleado(
             $salBase, (float) $diasLab, $diasQuincena,
             $ordenesEmp,
@@ -289,7 +290,9 @@ class PlanillaSalariosService
             $extrasGravados,
             $usaIpsfa,
             $sinPension,
-            $isssQ1
+            $isssQ1,
+            $rentaQ1Dat ? $rentaQ1Dat['base_renta_q1'] : null,
+            $rentaQ1Dat ? $rentaQ1Dat['renta']         : null
         );
 
         // Poblar campos de extras para display/auditoría
@@ -399,6 +402,10 @@ class PlanillaSalariosService
             'isssQ1Map'         => $quincena === 2
                 ? $this->getIsssQ1Map($empIds, $anio, $mes)
                 : [],
+            // Renta y base gravable de Q1 — para ISR mensual acumulado en Q2
+            'rentaQ1Data'       => $quincena === 2
+                ? $this->getRentaQ1Data($empIds, $anio, $mes)
+                : [],
         ];
     }
 
@@ -433,6 +440,41 @@ class PlanillaSalariosService
             ->pluck('empleado_id')
             ->toArray();
         return array_flip($rows);
+    }
+
+    /**
+     * Retorna renta y base gravable de Q1 del mismo mes, keyed por empleado_id.
+     * Se usa para calcular ISR mensual acumulado en Q2.
+     */
+    private function getRentaQ1Data(array $empIds, int $anio, int $mes): array
+    {
+        if (empty($empIds)) return [];
+        $rows = DB::connection('rrhh')
+            ->table('planilla_lineas as pl')
+            ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
+            ->whereIn('pl.empleado_id', $empIds)
+            ->where('p.anio', $anio)->where('p.mes', $mes)
+            ->where('p.quincena', 1)->where('p.tipo_planilla', 'salarios')
+            ->where('pl.estado', 'activo')
+            ->selectRaw("pl.empleado_id, pl.renta,
+                (pl.salario_proporcional
+                 + COALESCE(pl.bonificaciones,0)
+                 + COALESCE(pl.monto_horas_extras,0)
+                 + COALESCE(pl.monto_nocturnidades,0)
+                 + COALESCE(pl.salario_asueto,0)
+                 + COALESCE(pl.vacaciones,0)
+                 + COALESCE(pl.comisiones,0)
+                 + COALESCE(pl.otros_ingresos,0)
+                 - pl.afp_empleado - pl.isss_empleado) AS base_renta_q1")
+            ->get();
+        $map = [];
+        foreach ($rows as $row) {
+            $map[(int) $row->empleado_id] = [
+                'renta'         => (float) ($row->renta ?? 0.0),
+                'base_renta_q1' => (float) ($row->base_renta_q1 ?? 0.0),
+            ];
+        }
+        return $map;
     }
 
     /**

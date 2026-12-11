@@ -1423,10 +1423,12 @@ class PlanillasController extends RRHHBaseController
             $salAsueto + $montoExtras + $montoNoct + $montoVacac + $comisiones, 2
         );
 
-        // Tope ISSS mensual $30 — si es Q2, descontar lo ya pagado en Q1
-        $isssQ1 = 0.0;
+        // Tope ISSS mensual $30 e ISR acumulado mensual — si es Q2, leer datos de Q1
+        $isssQ1      = 0.0;
+        $baseRentaQ1 = null;
+        $rentaQ1Paid = null;
         if ((int) $planillaObj->quincena === 2) {
-            $isssQ1Row = DB::connection('rrhh')
+            $q1Row = DB::connection('rrhh')
                 ->table('planilla_lineas as pl')
                 ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
                 ->where('pl.empleado_id', $eid)
@@ -1435,14 +1437,30 @@ class PlanillasController extends RRHHBaseController
                 ->where('p.quincena', 1)
                 ->where('p.tipo_planilla', 'salarios')
                 ->where('pl.estado', 'activo')
-                ->value('pl.isss_empleado');
-            $isssQ1 = (float) ($isssQ1Row ?? 0.0);
+                ->selectRaw("pl.isss_empleado, pl.renta,
+                    (pl.salario_proporcional
+                     + COALESCE(pl.bonificaciones,0)
+                     + COALESCE(pl.monto_horas_extras,0)
+                     + COALESCE(pl.monto_nocturnidades,0)
+                     + COALESCE(pl.salario_asueto,0)
+                     + COALESCE(pl.vacaciones,0)
+                     + COALESCE(pl.comisiones,0)
+                     + COALESCE(pl.otros_ingresos,0)
+                     - pl.afp_empleado - pl.isss_empleado) AS base_renta_q1")
+                ->first();
+            if ($q1Row) {
+                $isssQ1      = (float) ($q1Row->isss_empleado ?? 0.0);
+                $baseRentaQ1 = (float) ($q1Row->base_renta_q1 ?? 0.0);
+                $rentaQ1Paid = (float) ($q1Row->renta ?? 0.0);
+            }
         }
 
-        $afpEmp   = $this->calc->calcularAFPEmpleado($totalGravado);
-        $isssEmp  = $esPensionadoEmp ? 0.0 : $this->calc->calcularISSSEmpleado($totalGravado, $isssQ1);
+        $afpEmp    = $this->calc->calcularAFPEmpleado($totalGravado);
+        $isssEmp   = $esPensionadoEmp ? 0.0 : $this->calc->calcularISSSEmpleado($totalGravado, $isssQ1);
         $baseRenta = round($totalGravado - $afpEmp - $isssEmp, 2);
-        $renta    = $this->calc->calcularRenta($baseRenta);
+        $renta     = ($baseRentaQ1 !== null && $rentaQ1Paid !== null)
+            ? $this->calc->calcularRentaQ2($baseRenta, $baseRentaQ1, $rentaQ1Paid)
+            : $this->calc->calcularRenta($baseRenta);
 
         $afpPat   = $this->calc->calcularAFPPatronal($totalGravado);
         $isssPat  = $esPensionadoEmp ? 0.0 : $this->calc->calcularISSSPatronal($totalGravado);
