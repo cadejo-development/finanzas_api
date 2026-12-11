@@ -1388,11 +1388,13 @@ class PlanillasController extends RRHHBaseController
             }
         }
 
-        // Override de noct siempre gana sobre los movimientos automáticos del snapshot.
-        // El snapshot crea movimientos de noct con dias=0 (no tiene valor por diseño),
-        // lo que haría que ajustarLineaTrasMov ponga horasNoct=0 y borre el override manual.
-        // Si hay override guardado (null = usar automático, 0 = quitar noct, >0 = fijar valor):
-        if ($linea->horas_nocturnas_override !== null) {
+        // Override de noct — solo aplica cuando el snapshot creó un movimiento con dias=0.
+        // Si el usuario editó el movimiento a dias>0, ese valor toma precedencia y actualiza el override.
+        // Si no hay movimiento activo de noct, $horasNoct=0 y el override se limpia en el update.
+        $hasNoctActiva  = $movs->contains(fn($m) => $m->tipo === 'nocturnidad');
+        $hasNoctConDias = $movs->contains(fn($m) => $m->tipo === 'nocturnidad' && (float) $m->dias > 0);
+        if (!$hasNoctConDias && $hasNoctActiva && $linea->horas_nocturnas_override !== null) {
+            // Solo caso snapshot (dias=0): usar el override que preserva las horas reales
             $horasNoct = (float) $linea->horas_nocturnas_override;
         }
 
@@ -1506,15 +1508,9 @@ class PlanillasController extends RRHHBaseController
         // Persistir overrides para que el próximo recalculate los respete.
         // HE: si hay movimientos activos de HE, guardar el total como override.
         $update['horas_extras_override'] = $horasExtras > 0 ? round($horasExtras, 2) : null;
-        // Noct: si el valor viene del override previo (no de movimientos activos con dias>0),
-        // preservar el override tal cual. Si viene de movimientos activos, actualizar.
-        if ($linea->horas_nocturnas_override !== null) {
-            // override ya estaba → preservarlo (puede ser 0 para "quitar noct" explícitamente)
-            $update['horas_nocturnas_override'] = round($horasNoct, 2);
-        } else {
-            // sin override previo → solo guardar si hay movimientos activos de noct
-            $update['horas_nocturnas_override'] = $horasNoct > 0 ? round($horasNoct, 2) : null;
-        }
+        // Noct: si hay movimiento activo, sincronizar el override con las horas reales.
+        // Sin movimiento activo: limpiar el override para que la tabla muestre 0.
+        $update['horas_nocturnas_override'] = $hasNoctActiva ? round($horasNoct, 2) : null;
 
         $linea->update($update);
     }
