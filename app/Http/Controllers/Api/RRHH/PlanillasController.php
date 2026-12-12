@@ -390,11 +390,18 @@ class PlanillasController extends RRHHBaseController
 
         // Retiros con liquidación en esta planilla: la liquidación se paga con cheque (finiquito);
         // el salario de la quincena sí se deposita
-        $conCheque = DB::connection('rrhh')->table('planilla_movimientos')
-            ->where('planilla_id', $planilla->id)->where('tipo', 'otro_ingreso')
-            ->where('concepto', self::CONCEPTO_LIQUIDACION)->where('estado', 'activo')
-            ->groupBy('empleado_id')->selectRaw('empleado_id, SUM(monto) AS monto')
-            ->pluck('monto', 'empleado_id')->mapWithKeys(fn($m, $i) => [(int) $i => round((float) $m, 2)])->all();
+        $movLiq = DB::connection('rrhh')->table('planilla_movimientos')
+            ->where('planilla_id', $planilla->id)->where('estado', 'activo')
+            ->whereIn('concepto', [self::CONCEPTO_LIQUIDACION, self::CONCEPTO_VAC_LIQUIDACION])
+            ->get(['empleado_id', 'monto', 'referencia_id']);
+        // Descuentos de ley atribuidos a la vacación proporcional (guardados en la desvinculación)
+        $descVac = DB::connection('rrhh')->table('desvinculaciones')
+            ->whereIn('id', $movLiq->pluck('referencia_id')->unique()->all())->get(['id', 'liq_detalle'])
+            ->mapWithKeys(fn($r) => [$r->id => (float) ((json_decode((string) $r->liq_detalle, true) ?: [])['descuentos_vacacion'] ?? 0)]);
+        $conCheque = [];
+        foreach ($movLiq->groupBy('empleado_id') as $eid => $g) {
+            $conCheque[(int) $eid] = round($g->sum(fn($m) => (float) $m->monto) - (float) ($descVac[$g->first()->referencia_id] ?? 0), 2);
+        }
 
         $filas = $planilla->lineas->map(function ($l) use ($empleados, $cuentasMap, $afpMap, $conCheque) {
             $montoCheque  = (float) ($conCheque[(int) $l->empleado_id] ?? 0);
@@ -1284,62 +1291,73 @@ class PlanillasController extends RRHHBaseController
         ]);
     }
 
-    public const CONCEPTO_LIQUIDACION = 'Liquidación por retiro (indemnización, vacación y aguinaldo proporcionales)';
+    public const CONCEPTO_LIQUIDACION     = 'Liquidación por retiro (indemnización y aguinaldo proporcional)';
+    public const CONCEPTO_VAC_LIQUIDACION = 'Vacación proporcional por retiro';
 
     /**
-     * Carga (o actualiza) la liquidación de una desvinculación como "otro ingreso" en la planilla
-     * de salarios en borrador que cubre la fecha del retiro. No cotiza ISSS/AFP ni renta.
-     * Devuelve ['aplicada' => bool, 'mensaje' => string, 'planilla_id' => ?int].
+     * Carga (o actualiza) la liquidación de una desvinculación en la planilla de salarios en borrador
+     * que cubre la fecha del retiro:
+     *  - vacación proporcional → pago_vacaciones (gravado: ISSS, AFP y renta)
+     *  - indemnización, aguinaldo y otros → otro_ingreso (no cotiza ni paga renta)
+     * Devuelve ['aplicada', 'mensaje', 'planilla_id', 'descuentos_vacacion'].
      */
-    public function aplicarLiquidacionEnPlanilla(int $desvinculacionId, int $empleadoId, string $fechaRetiro, float $monto): array
+    public function aplicarLiquidacionEnPlanilla(int $desvinculacionId, int $empleadoId, string $fechaRetiro, float $exento, float $vacacion): array
     {
-        $existente = PlanillaMovimiento::where('tipo', 'otro_ingreso')
-            ->where('referencia_id', $desvinculacionId)
-            ->where('concepto', self::CONCEPTO_LIQUIDACION)
-            ->where('estado', 'activo')->first();
+        $movsLiq = PlanillaMovimiento::where('referencia_id', $desvinculacionId)->where('empleado_id', $empleadoId)
+            ->whereIn('concepto', [self::CONCEPTO_LIQUIDACION, self::CONCEPTO_VAC_LIQUIDACION])->get();
 
-        if ($existente) {
-            $pl = Planilla::find($existente->planilla_id);
-            if (!$pl || $pl->estado !== 'borrador') {
-                return ['aplicada' => false, 'planilla_id' => $existente->planilla_id,
+        $pl = null;
+        if ($movsLiq->isNotEmpty()) {
+            $pl = Planilla::find($movsLiq->first()->planilla_id);
+            if ($pl && $pl->estado !== 'borrador') {
+                return ['aplicada' => false, 'planilla_id' => $pl->id, 'descuentos_vacacion' => null,
                     'mensaje' => 'La liquidación ya está en una planilla cerrada; el cambio no se aplicó a la planilla.'];
             }
-            $existente->update(['monto' => round($monto, 2), 'estado' => $monto > 0 ? 'activo' : 'anulado']);
-            $this->ajustarLineaTrasMov($pl->id, $empleadoId);
-            $this->svc->recalcularTotalesPlanilla($pl->fresh());
-            return ['aplicada' => true, 'planilla_id' => $pl->id,
-                'mensaje' => "Otro ingreso actualizado en la planilla Q{$pl->quincena} {$pl->mes}/{$pl->anio}."];
         }
-
-        if ($monto <= 0) return ['aplicada' => false, 'planilla_id' => null, 'mensaje' => 'Liquidación en cero; no se cargó a planilla.'];
-
-        $pl = Planilla::where('estado', 'borrador')
-            ->where(fn($q) => $q->where('tipo_planilla', 'salarios')->orWhereNull('tipo_planilla'))
-            ->whereDate('fecha_inicio', '<=', $fechaRetiro)->whereDate('fecha_fin', '>=', $fechaRetiro)
-            ->whereExists(fn($q) => $q->from('planilla_lineas')->whereColumn('planilla_lineas.planilla_id', 'planillas.id')
-                ->where('planilla_lineas.empleado_id', $empleadoId))
-            ->orderByDesc('id')->first();
-
         if (!$pl) {
-            return ['aplicada' => false, 'planilla_id' => null,
-                'mensaje' => 'No hay planilla en borrador de la quincena del retiro con este empleado; vuelve a guardar la liquidación cuando se genere.'];
+            if ($exento <= 0 && $vacacion <= 0) {
+                return ['aplicada' => false, 'planilla_id' => null, 'descuentos_vacacion' => 0.0, 'mensaje' => 'Liquidación en cero; no se cargó a planilla.'];
+            }
+            $pl = Planilla::where('estado', 'borrador')
+                ->where(fn($q) => $q->where('tipo_planilla', 'salarios')->orWhereNull('tipo_planilla'))
+                ->whereDate('fecha_inicio', '<=', $fechaRetiro)->whereDate('fecha_fin', '>=', $fechaRetiro)
+                ->whereExists(fn($q) => $q->from('planilla_lineas')->whereColumn('planilla_lineas.planilla_id', 'planillas.id')
+                    ->where('planilla_lineas.empleado_id', $empleadoId))
+                ->orderByDesc('id')->first();
+            if (!$pl) {
+                return ['aplicada' => false, 'planilla_id' => null, 'descuentos_vacacion' => null,
+                    'mensaje' => 'No hay planilla en borrador de la quincena del retiro con este empleado; vuelve a guardar la liquidación cuando se genere.'];
+            }
         }
 
-        PlanillaMovimiento::create([
-            'planilla_id'   => $pl->id,
-            'empleado_id'   => $empleadoId,
-            'tipo'          => 'otro_ingreso',
-            'concepto'      => self::CONCEPTO_LIQUIDACION,
-            'monto'         => round($monto, 2),
-            'dias'          => 0,
-            'referencia_id' => $desvinculacionId,
-            'estado'        => 'activo',
-        ]);
+        $upsert = function (string $tipo, string $concepto, float $monto) use ($pl, $empleadoId, $desvinculacionId) {
+            $m = PlanillaMovimiento::where('planilla_id', $pl->id)->where('empleado_id', $empleadoId)
+                ->where('referencia_id', $desvinculacionId)->where('concepto', $concepto)->first();
+            if ($m) {
+                $m->update(['tipo' => $tipo, 'monto' => round($monto, 2), 'estado' => $monto > 0 ? 'activo' : 'anulado']);
+            } elseif ($monto > 0) {
+                PlanillaMovimiento::create([
+                    'planilla_id' => $pl->id, 'empleado_id' => $empleadoId, 'tipo' => $tipo, 'concepto' => $concepto,
+                    'monto' => round($monto, 2), 'dias' => 0, 'referencia_id' => $desvinculacionId, 'estado' => 'activo',
+                ]);
+            }
+        };
+        $descuentos = fn() => (float) PlanillaLinea::where('planilla_id', $pl->id)->where('empleado_id', $empleadoId)
+            ->value('total_descuentos_empleado');
+
+        // Descuentos sin la vacación proporcional → con ella: la diferencia es lo que se le descuenta a la vacación
+        $upsert('pago_vacaciones', self::CONCEPTO_VAC_LIQUIDACION, 0);
+        $upsert('otro_ingreso', self::CONCEPTO_LIQUIDACION, $exento);
+        $this->ajustarLineaTrasMov($pl->id, $empleadoId);
+        $antes = $descuentos();
+
+        $upsert('pago_vacaciones', self::CONCEPTO_VAC_LIQUIDACION, $vacacion);
         $this->ajustarLineaTrasMov($pl->id, $empleadoId);
         $this->svc->recalcularTotalesPlanilla($pl->fresh());
+        $descVac = round(max(0, $descuentos() - $antes), 2);
 
-        return ['aplicada' => true, 'planilla_id' => $pl->id,
-            'mensaje' => "Cargada como otro ingreso en la planilla Q{$pl->quincena} {$pl->mes}/{$pl->anio}."];
+        return ['aplicada' => true, 'planilla_id' => $pl->id, 'descuentos_vacacion' => $descVac,
+            'mensaje' => "Cargada en la planilla Q{$pl->quincena} {$pl->mes}/{$pl->anio} (vacación con descuentos de ley: \$" . number_format($descVac, 2) . ').'];
     }
 
     /**

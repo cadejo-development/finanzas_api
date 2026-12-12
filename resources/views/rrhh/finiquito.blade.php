@@ -72,6 +72,9 @@ td { vertical-align: top; }
     <tr><td>{{ $esRenuncia ? 'Prestación económica por renuncia voluntaria' : 'Indemnización' }}</td><td class="r">{{ $fmt($liq['indemnizacion']) }}</td></tr>
     @endif
     <tr><td>Vacación proporcional</td><td class="r">{{ $fmt($liq['vacacion']) }}</td></tr>
+    @if($liq['descuentos_vacacion'] > 0)
+    <tr class="menos"><td>(−) ISSS, AFP y renta sobre la vacación proporcional</td><td class="r">{{ $fmt($liq['descuentos_vacacion']) }}</td></tr>
+    @endif
     <tr><td>Aguinaldo proporcional</td><td class="r">{{ $fmt($liq['aguinaldo']) }}</td></tr>
     @if($liq['otros'] > 0)
     <tr><td>Otros</td><td class="r">{{ $fmt($liq['otros']) }}</td></tr>

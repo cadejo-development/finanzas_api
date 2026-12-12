@@ -86,6 +86,9 @@ class LiquidacionService
                 'aguinaldo_desde'  => $desde->toDateString(),
                 'aguinaldo_dias'   => $diasAgui,
                 'aguinaldo_dias_ley' => $diasLey,
+                // Aguinaldo exento de renta hasta $1,500; el excedente paga renta (no ISSS ni AFP)
+                'aguinaldo_tope_exento' => 1500.00,
+                'aguinaldo_excedente_renta' => round(max(0, $aguinaldo - 1500), 2),
             ],
         ];
     }

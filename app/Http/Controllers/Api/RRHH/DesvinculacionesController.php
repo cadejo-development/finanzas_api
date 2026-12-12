@@ -245,8 +245,9 @@ class DesvinculacionesController extends RRHHBaseController
 
         // Línea de planilla donde quedó cargada la liquidación (salario final + liquidación − descuentos)
         $mov = DB::connection('rrhh')->table('planilla_movimientos')
-            ->where('tipo', 'otro_ingreso')->where('referencia_id', $id)->where('estado', 'activo')
-            ->where('concepto', \App\Http\Controllers\Api\RRHH\PlanillasController::CONCEPTO_LIQUIDACION)
+            ->where('referencia_id', $id)->where('empleado_id', $d->empleado_id)->where('estado', 'activo')
+            ->whereIn('concepto', [\App\Http\Controllers\Api\RRHH\PlanillasController::CONCEPTO_LIQUIDACION,
+                \App\Http\Controllers\Api\RRHH\PlanillasController::CONCEPTO_VAC_LIQUIDACION])
             ->orderByDesc('id')->first();
         $linea = $planilla = null;
         if ($mov) {
@@ -264,8 +265,10 @@ class DesvinculacionesController extends RRHHBaseController
         ];
         $salarioFinal = $linea ? round((float) $linea->salario_neto - (float) ($linea->otros_ingresos ?? 0) + (float) $linea->total_descuentos_empleado, 2) : 0.0;
         $descuentos   = $linea ? round((float) $linea->total_descuentos_empleado, 2) : 0.0;
-        // El cheque es solo la liquidación; el salario de la quincena se deposita
-        $totalCheque  = round($liq['total'], 2);
+        // El cheque es solo la liquidación (menos ISSS, AFP y renta de la vacación); el salario se deposita
+        $detalle = json_decode((string) $d->liq_detalle, true) ?: [];
+        $liq['descuentos_vacacion'] = round((float) ($detalle['descuentos_vacacion'] ?? 0), 2);
+        $totalCheque  = round($liq['total'] - $liq['descuentos_vacacion'], 2);
 
         $logoB64 = null;
         try {
@@ -351,9 +354,17 @@ class DesvinculacionesController extends RRHHBaseController
             'aud_usuario'           => Auth::user()->email,
         ]);
 
-        // Ya ajustada por Planillas: se carga como "otro ingreso" en la planilla de la quincena del retiro
+        // Ya ajustada por Planillas: vacación proporcional como pago de vacaciones (con ISSS, AFP y renta);
+        // indemnización, aguinaldo y otros como "otro ingreso" (exentos)
+        $vac      = round((float) $v['vacacion'], 2);
         $planilla = app(\App\Http\Controllers\Api\RRHH\PlanillasController::class)
-            ->aplicarLiquidacionEnPlanilla($id, (int) $d->empleado_id, $d->fecha_efectiva->toDateString(), $total);
+            ->aplicarLiquidacionEnPlanilla($id, (int) $d->empleado_id, $d->fecha_efectiva->toDateString(), round($total - $vac, 2), $vac);
+        if ($planilla['descuentos_vacacion'] !== null) {
+            $det = $propuesta['detalle'] + ['descuentos_vacacion' => $planilla['descuentos_vacacion']];
+            $det['descuentos_vacacion'] = $planilla['descuentos_vacacion'];
+            DB::connection('rrhh')->table('desvinculaciones')->where('id', $id)
+                ->update(['liq_detalle' => json_encode($det, JSON_UNESCAPED_UNICODE)]);
+        }
 
         return response()->json(['success' => true, 'data' => ['total' => $total, 'planilla' => $planilla]]);
     }
