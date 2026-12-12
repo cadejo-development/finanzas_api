@@ -22,7 +22,7 @@ class DashboardIndicadoresController extends Controller
     public function index(Request $request): JsonResponse
     {
         $u = $request->user();
-        $verDinero = $u->hasRole('rrhh_admin') || $u->hasRole('tecnico_planillas') || $u->hasRole('portal_admin');
+        $verDinero = $u->hasRole('rrhh_admin') || $u->hasRole('tecnico_planillas') || $u->hasRole('portal_admin') || $u->hasRole('direccion');
 
         $hoy   = now();
         $meses = [];
@@ -122,6 +122,41 @@ class DashboardIndicadoresController extends Controller
         $porSuc = collect($porSuc)->map(fn($r) => $r + ['rotacion' => $r['personal'] ? round($r['bajas'] / $r['personal'] * 100, 1) : 0])
             ->sortByDesc('rotacion')->values();
 
+        // ── Por restaurante: personal, plazas y rotación (mes y 12 meses) ─────
+        $plz = collect();
+        try {
+            $plz = collect($pg->select("SELECT s.nombre AS sucursal, COUNT(*)::int AS plazas,
+                    COUNT(*) FILTER (WHERE e.id IS NOT NULL)::int AS ocupadas,
+                    COUNT(*) FILTER (WHERE e.id IS NULL)::int AS vacantes,
+                    COUNT(*) FILTER (WHERE p.fecha_fin IS NOT NULL OR p.codigo ~* 'T[0-9]{3}-[0-9]{2}$')::int AS temporales
+                FROM plazas p
+                JOIN departamentos d ON d.id = p.departamento_id
+                LEFT JOIN sucursales s ON s.id = d.sucursal_id
+                LEFT JOIN empleados e ON e.plaza_id = p.id AND e.activo = true
+                WHERE p.activo = true GROUP BY s.nombre"))->keyBy(fn($r) => $r->sucursal ?: 'Sin sucursal');
+        } catch (\Throwable) {}
+        $iniMes = $meses[11]['ini']->toDateString();
+        $porRest = [];
+        foreach ($activos->groupBy(fn($e) => $e->sucursal ?: 'Sin sucursal') as $suc => $g) {
+            $porRest[$suc] = ['sucursal' => $suc, 'personal' => $g->count(), 'bajas_mes' => 0, 'bajas_12m' => 0];
+        }
+        foreach ($bajas as $b) {
+            if ($b->fecha_efectiva < $desde) continue;
+            $s = ($sucEmp[$b->empleado_id] ?? null) ?: 'Sin sucursal';
+            $porRest[$s] ??= ['sucursal' => $s, 'personal' => 0, 'bajas_mes' => 0, 'bajas_12m' => 0];
+            $porRest[$s]['bajas_12m']++;
+            if ($b->fecha_efectiva >= $iniMes) $porRest[$s]['bajas_mes']++;
+        }
+        $porRest = collect($porRest)->map(function ($r) use ($plz) {
+            $p = $plz[$r['sucursal']] ?? null;
+            $base = max(1, $r['personal']);
+            return $r + [
+                'plazas' => $p->plazas ?? 0, 'ocupadas' => $p->ocupadas ?? 0, 'vacantes' => $p->vacantes ?? 0, 'temporales' => $p->temporales ?? 0,
+                'rotacion_mes' => $r['personal'] ? round($r['bajas_mes'] / $base * 100, 1) : 0,
+                'rotacion_12m' => $r['personal'] ? round($r['bajas_12m'] / $base * 100, 1) : 0,
+            ];
+        })->filter(fn($r) => $r['personal'] > 0 || $r['plazas'] > 0)->sortByDesc('personal')->values();
+
         $motivos = $rr->table('desvinculaciones as d')->leftJoin('motivos_desvinculacion as m', 'm.id', '=', 'd.motivo_id')
             ->where('d.fecha_efectiva', '>=', $meses[0]['ini']->toDateString())
             ->where(fn($q) => $q->whereNull('d.estado')->orWhereNotIn('d.estado', self::BAJAS_EXCLUIDAS))
@@ -156,6 +191,24 @@ class DashboardIndicadoresController extends Controller
                     foreach (['sueldos', 'extras', 'vacaciones', 'bonif_comis', 'otros_ingresos', 'descuentos', 'neto', 'patronal', 'costo'] as $k) $r->$k = round((float) $r->$k, 2);
                     return $r;
                 });
+
+            // Honorarios (servicios profesionales) por mes
+            $hon = collect();
+            try {
+                $hon = $rr->table('planillas_sp')->whereRaw('make_date(anio, mes, 1) >= ?', [$desde])
+                    ->groupBy('anio', 'mes')->selectRaw('anio, mes, SUM(total_honorarios) AS honorarios')->get()
+                    ->keyBy(fn($r) => $r->anio . '-' . $r->mes);
+            } catch (\Throwable) {}
+            $keys = $porMes->keyBy(fn($r) => $r->anio . '-' . $r->mes);
+            foreach ($hon as $k => $h) {
+                if (!isset($keys[$k])) $keys[$k] = (object) ['anio' => $h->anio, 'mes' => $h->mes, 'empleados' => 0, 'sueldos' => 0, 'extras' => 0, 'vacaciones' => 0, 'bonif_comis' => 0, 'otros_ingresos' => 0, 'descuentos' => 0, 'neto' => 0, 'patronal' => 0, 'costo' => 0];
+            }
+            $porMes = $keys->map(function ($r) use ($hon) {
+                $r->honorarios = round((float) ($hon[$r->anio . '-' . $r->mes]->honorarios ?? 0), 2);
+                $r->salarios = round($r->sueldos + $r->extras + $r->vacaciones + $r->bonif_comis + $r->otros_ingresos, 2);
+                $r->costo_total = round($r->costo + $r->honorarios, 2);
+                return $r;
+            })->sortBy(fn($r) => $r->anio * 100 + $r->mes)->values();
 
             $ult = $porMes->last();
             $porSucPl = collect();
@@ -193,6 +246,7 @@ class DashboardIndicadoresController extends Controller
             ],
             'serie' => $serie,
             'por_sucursal' => $porSuc,
+            'por_restaurante' => $porRest,
             'motivos_baja' => $motivos,
             'planilla' => $planilla,
             'ver_dinero' => $verDinero,
