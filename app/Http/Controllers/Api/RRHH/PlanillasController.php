@@ -68,8 +68,10 @@ class PlanillasController extends RRHHBaseController
                 ->all();
         }
 
-        $data = $planillas->map(function ($p) use ($sucursales) {
-            $arr = $p->toArray();
+        $totalesLineas = $this->totalesDesdeLineas($planillas->pluck('id')->all());
+
+        $data = $planillas->map(function ($p) use ($sucursales, $totalesLineas) {
+            $arr = array_merge($p->toArray(), $totalesLineas[$p->id] ?? []);
             $arr['sucursal_nombre']   = $sucursales[$p->sucursal_id] ?? null;
             $arr['lineas_count']      = $p->lineas()->where('estado', 'activo')->count();
             return $arr;
@@ -118,11 +120,40 @@ class PlanillasController extends RRHHBaseController
 
         return response()->json([
             'success' => true,
-            'data'    => array_merge($planilla->toArray(), [
+            'data'    => array_merge($planilla->toArray(), $this->totalesDesdeLineas([$planilla->id])[$planilla->id] ?? [], [
                 'lineas'          => $lineas,
                 'sucursal_nombre' => $sucursalNombre,
             ]),
         ]);
+    }
+
+    /**
+     * Totales del encabezado calculados desde las líneas activas.
+     * El encabezado guardado puede quedar desfasado si una línea se ajustó después
+     * de guardarlo; las líneas son la fuente de verdad (lo que se exporta y se paga).
+     *
+     * @return array<int, array{total_salarios: float, total_descuentos: float, total_patronal: float, total_neto: float}>
+     */
+    private function totalesDesdeLineas(array $planillaIds): array
+    {
+        if (empty($planillaIds)) return [];
+
+        return PlanillaLinea::whereIn('planilla_id', $planillaIds)
+            ->where('estado', 'activo')
+            ->groupBy('planilla_id')
+            ->selectRaw('planilla_id,
+                ROUND(SUM(salario_proporcional)::numeric, 2)      AS total_salarios,
+                ROUND(SUM(total_descuentos_empleado)::numeric, 2) AS total_descuentos,
+                ROUND(SUM(total_patronal)::numeric, 2)            AS total_patronal,
+                ROUND(SUM(salario_neto)::numeric, 2)              AS total_neto')
+            ->get()
+            ->mapWithKeys(fn($r) => [(int) $r->planilla_id => [
+                'total_salarios'   => number_format((float) $r->total_salarios, 2, '.', ''),
+                'total_descuentos' => number_format((float) $r->total_descuentos, 2, '.', ''),
+                'total_patronal'   => number_format((float) $r->total_patronal, 2, '.', ''),
+                'total_neto'       => number_format((float) $r->total_neto, 2, '.', ''),
+            ]])
+            ->all();
     }
 
     // ─── Generación / Regeneración ────────────────────────────────────────────
@@ -231,6 +262,7 @@ class PlanillasController extends RRHHBaseController
                 $planilla->update($totales);
 
                 $this->svc->snapshotMovimientos($planilla->id, $empleados, $ctx, $fechaInicio, $fechaFin, $exclusionesIds);
+                $this->svc->recalcularTotalesPlanilla($planilla->fresh());
 
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
@@ -2045,6 +2077,9 @@ class PlanillasController extends RRHHBaseController
                         $this->ajustarLineaTrasMov($id, (int) $eidAdj);
                     }
                 }
+
+                // Los ajustes anteriores cambian líneas: el encabezado debe salir de las líneas finales
+                $this->svc->recalcularTotalesPlanilla($planilla->fresh());
 
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
