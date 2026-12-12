@@ -196,33 +196,33 @@ abstract class RRHHBaseController extends Controller
                 ->map(fn($id) => (int) $id)
                 ->toArray();
 
-            // ── Jefes de departamentos descendientes (CTE recursiva en pgsql) ───
-            // Recorre el árbol de departamentos hijos y recoge sus jefe_empleado_id.
-            // Esto permite que Rosa (Operaciones) gestione a los jefes de cada
-            // restaurante hijo, y el jefe de Gerencia General gestione a Rosa, etc.
-            $inPlaceholders = implode(',', array_fill(0, count($deptIds), '?'));
-            $childJefes = DB::connection('pgsql')->select(<<<SQL
-                WITH RECURSIVE sub_depts AS (
-                    SELECT id, jefe_empleado_id
-                    FROM departamentos
-                    WHERE parent_id IN ({$inPlaceholders}) AND activo = true
-                    UNION ALL
-                    SELECT d.id, d.jefe_empleado_id
-                    FROM departamentos d
-                    INNER JOIN sub_depts s ON d.parent_id = s.id
-                    WHERE d.activo = true
-                )
-                SELECT DISTINCT e.id
-                FROM sub_depts s2
-                INNER JOIN empleados e ON e.id = s2.jefe_empleado_id
-                WHERE e.activo = true
-                  AND e.id != ?
-            SQL, array_merge($deptIds, [$jefeEmpleadoId]));
-
-            $childJefeIds = collect($childJefes)
-                ->pluck('id')
-                ->map(fn($id) => (int) $id)
-                ->toArray();
+            // ── Jefes de las unidades INMEDIATAMENTE inferiores ──────────────
+            // Cada jefe gestiona a su gente directa y a los jefes de sus unidades hijas,
+            // no a los de niveles más abajo (esos le reportan a su propio jefe).
+            // Si una unidad hija no tiene jefe activo, su gente y sus hijas suben a este jefe.
+            $childJefeIds = [];
+            $pend = $deptIds;
+            $vistos = array_fill_keys($deptIds, true);
+            while ($pend) {
+                $hijos = DB::connection('pgsql')->table('departamentos as d')
+                    ->leftJoin('empleados as e', function ($j) { $j->on('e.id', '=', 'd.jefe_empleado_id')->where('e.activo', true); })
+                    ->whereIn('d.parent_id', $pend)->where('d.activo', true)
+                    ->get(['d.id', 'e.id as jefe_id']);
+                $pend = [];
+                foreach ($hijos as $h) {
+                    if (isset($vistos[$h->id])) continue;
+                    $vistos[$h->id] = true;
+                    if ($h->jefe_id && (int) $h->jefe_id !== (int) $jefeEmpleadoId) {
+                        $childJefeIds[] = (int) $h->jefe_id;
+                    } else {
+                        // Unidad sin jefe: su gente reporta a este jefe y se sigue bajando
+                        $directIds = array_merge($directIds, DB::connection('pgsql')->table('empleados')
+                            ->where('departamento_id', $h->id)->where('activo', true)
+                            ->where('id', '!=', $jefeEmpleadoId)->pluck('id')->map(fn($id) => (int) $id)->all());
+                        $pend[] = $h->id;
+                    }
+                }
+            }
 
             return array_values(array_unique(array_merge($directIds, $childJefeIds)));
         }
