@@ -134,6 +134,35 @@ class PlanillasController extends RRHHBaseController
      *
      * @return array<int, array{total_salarios: float, total_descuentos: float, total_patronal: float, total_neto: float}>
      */
+    /**
+     * Persona que firma las boletas: el usuario con rol tecnico_planillas (sistema RRHH),
+     * con el nombre y cargo de su ficha de empleado. Si nadie tiene el rol: Recursos Humanos.
+     *
+     * @return array{nombre: string, cargo: string}
+     */
+    private function firmanteBoleta(): array
+    {
+        $user = \App\Models\User::whereHas('roles', fn($q) => $q
+                ->where('roles.codigo', 'tecnico_planillas')
+                ->where('roles.system_id', 5))
+            ->orderBy('id')
+            ->first();
+
+        if (!$user) {
+            return ['nombre' => 'Recursos Humanos', 'cargo' => 'Cadejo Brewing Company'];
+        }
+
+        $emp = DB::connection('pgsql')->table('empleados as e')
+            ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+            ->where('e.user_id', $user->id)
+            ->first(['e.nombres', 'e.apellidos', 'c.nombre as cargo']);
+
+        return [
+            'nombre' => $emp ? trim($emp->nombres . ' ' . $emp->apellidos) : $user->name,
+            'cargo'  => $emp?->cargo ?: 'Técnico de Planillas',
+        ];
+    }
+
     private function totalesDesdeLineas(array $planillaIds): array
     {
         if (empty($planillaIds)) return [];
@@ -873,6 +902,7 @@ class PlanillasController extends RRHHBaseController
         $afpNumero = $afpDoc?->numero;
 
         $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('rrhh.boleta', [
+            'firmante'   => $this->firmanteBoleta(),
             'planilla'   => $planilla,
             'linea'      => $linea,
             'empleado'   => $emp,

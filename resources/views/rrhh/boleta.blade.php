@@ -10,23 +10,26 @@ body { font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 10px; color: #1
 /* ── HEADER ── */
 .header-tbl { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
 .header-tbl td { vertical-align: middle; padding: 0; }
-.company-block .name { font-size: 14px; font-weight: bold; color: #111; }
+.company-block .name { font-size: 14px; font-weight: bold; color: #121312; }
 .company-block .sub  { font-size: 8px; color: #666; text-transform: uppercase; letter-spacing: 0.5px; margin-top: 2px; }
 .boleta-block { text-align: right; }
-.boleta-block .title { font-size: 13px; font-weight: bold; color: #111; text-transform: uppercase; letter-spacing: 1px; }
+.boleta-block .title { font-size: 13px; font-weight: bold; color: #BF3F20; text-transform: uppercase; letter-spacing: 1px; }
 .boleta-block .quin  { font-size: 9.5px; color: #333; margin-top: 3px; }
 .boleta-block .dates { font-size: 9px; color: #555; margin-top: 1px; }
 .boleta-block .badge { display: inline-block; font-size: 7.5px; font-weight: bold; text-transform: uppercase;
-  padding: 1px 7px; border: 1px solid #999; border-radius: 2px; margin-top: 4px; color: #555; }
+  padding: 2px 8px; border: none; border-radius: 8px; margin-top: 4px; color: #F5F2EC; background: #63181D; }
 .logo-cell { width: 56px; text-align: center; padding-left: 10px; }
 .logo-cell img { width: 50px; height: 50px; }
-hr.divider { border: none; border-top: 1.5px solid #1a3a5c; margin: 8px 0 12px 0; }
+hr.divider { border: none; border-top: 3px solid #BF3F20; margin: 8px 0 12px 0; }
 
 /* ── INFO EMPLEADO ── */
-.info-tbl { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+.info-tbl { width: 100%; border-collapse: collapse; margin-bottom: 14px; background: #F7F3EE; border-left: 3px solid #EB7439; }
+.info-tbl td:first-child { padding-left: 10px; }
+.info-tbl tr:first-child td { padding-top: 7px; }
+.info-tbl tr:last-child td { padding-bottom: 7px; }
 .info-tbl td { padding: 2.5px 6px 2.5px 0; vertical-align: top; font-size: 9.5px; }
-.info-tbl td.sep { width: 1px; border-left: 1px solid #ddd; padding: 2px 10px; }
-.info-key { font-weight: bold; width: 100px; color: #222; }
+.info-tbl td.sep { width: 1px; border-left: 1px solid #D9D2C8; padding: 2px 10px; }
+.info-key { font-weight: bold; width: 100px; color: #63181D; }
 .info-val { color: #111; }
 
 /* ── TABLA INGRESOS / DESCUENTOS ── */
@@ -34,25 +37,26 @@ hr.divider { border: none; border-top: 1.5px solid #1a3a5c; margin: 8px 0 12px 0
 .calc-outer > tbody > tr > td { vertical-align: top; padding: 0; width: 50%; }
 .calc-outer > tbody > tr > td:first-child { padding-right: 10px; }
 
-.calc-tbl { width: 100%; border-collapse: collapse; border: 1px solid #888; }
-.calc-tbl th { font-size: 9.5px; font-weight: bold; text-decoration: underline;
-  padding: 4px 8px; text-align: left; border-bottom: 1px solid #888; background: #fff; }
+.calc-tbl { width: 100%; border-collapse: collapse; border: 1px solid #D9D2C8; }
+.calc-tbl th { font-size: 9.5px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px;
+  padding: 5px 8px; text-align: left; color: #F5F2EC; background: #121312; }
 .calc-tbl th.r { text-align: right; }
-.calc-tbl td { font-size: 9.5px; padding: 3.5px 8px; border-bottom: 1px solid #e8e8e8; }
+.calc-tbl td { font-size: 9.5px; padding: 3.5px 8px; border-bottom: 1px solid #EFE9E2; }
 .calc-tbl td.r { text-align: right; }
-.calc-tbl tr.total td { font-weight: bold; border-top: 1px solid #888; border-bottom: none; background: #f5f5f5; padding: 4px 8px; }
+.calc-tbl tr.total td { font-weight: bold; border-top: 1.5px solid #EB7439; border-bottom: none; background: #FBEDE6; color: #63181D; padding: 5px 8px; }
 
 /* ── NETO ── */
-.neto-line { font-size: 12px; font-weight: bold; margin-bottom: 22px; }
-.neto-line span.lbl { color: #333; }
-.neto-line span.val { color: #111; }
+.neto-line { font-size: 13px; font-weight: bold; margin-bottom: 22px; background: #121312; color: #F5F2EC; padding: 8px 12px; border-left: 5px solid #BF3F20; }
+.neto-line span.lbl { color: #D9D2C8; }
+.neto-line span.val { color: #EB7439; font-size: 14px; }
 
 /* ── FIRMAS ── */
 .firma-tbl { width: 100%; border-collapse: collapse; margin-top: 6px; }
-.firma-tbl td { width: 50%; text-align: center; vertical-align: top; padding: 0 30px; }
-.firma-line { border-top: 1px solid #666; padding-top: 5px; margin-top: 28px; }
-.firma-name { font-size: 9px; font-weight: bold; }
-.firma-sub  { font-size: 8px; color: #555; margin-top: 1px; }
+.firma-tbl td { text-align: center; vertical-align: top; }
+.firma-tbl td.firma-cell { width: 50%; padding: 0 30px; }
+.firma-line { border-top: 1px solid #5B5652; padding-top: 5px; margin-top: 28px; }
+.firma-name { font-size: 9px; font-weight: bold; color: #121312; }
+.firma-sub  { font-size: 8px; color: #63181D; margin-top: 1px; }
 .firma-doc  { font-size: 8.5px; color: #222; margin-top: 3px; }
 
 /* ── NOTA ── */
@@ -173,6 +177,9 @@ hr.divider { border: none; border-top: 1.5px solid #1a3a5c; margin: 8px 0 12px 0
             $salAsueto        = (float)($linea->salario_asueto ?? 0);
             $montoHorasExtras = (float)($linea->monto_horas_extras ?? 0);
             $montoNocturnidad = (float)($linea->monto_nocturnidades ?? 0);
+            $montoVacaciones  = (float)($linea->vacaciones ?? 0);
+            $montoComisiones  = (float)($linea->comisiones ?? 0);
+            $montoBonif       = (float)($linea->bonificaciones ?? 0);
           @endphp
           @if($salAsueto > 0)
           <tr>
@@ -192,9 +199,27 @@ hr.divider { border: none; border-top: 1.5px solid #1a3a5c; margin: 8px 0 12px 0
             <td class="r">${{ number_format($montoNocturnidad, 2) }}</td>
           </tr>
           @endif
+          @if($montoVacaciones > 0)
+          <tr>
+            <td>Vacaciones</td>
+            <td class="r">${{ number_format($montoVacaciones, 2) }}</td>
+          </tr>
+          @endif
+          @if($montoComisiones > 0)
+          <tr>
+            <td>Comisiones</td>
+            <td class="r">${{ number_format($montoComisiones, 2) }}</td>
+          </tr>
+          @endif
+          @if($montoBonif > 0)
+          <tr>
+            <td>Bonificaciones</td>
+            <td class="r">${{ number_format($montoBonif, 2) }}</td>
+          </tr>
+          @endif
           <tr class="total">
             <td>Total Ingresos:</td>
-            <td class="r">${{ number_format($linea->salario_proporcional + $salAsueto + $montoHorasExtras + $montoNocturnidad, 2) }}</td>
+            <td class="r">${{ number_format($linea->salario_proporcional + $salAsueto + $montoHorasExtras + $montoNocturnidad + $montoVacaciones + $montoComisiones + $montoBonif, 2) }}</td>
           </tr>
         </tbody>
       </table>
@@ -252,21 +277,15 @@ hr.divider { border: none; border-top: 1.5px solid #1a3a5c; margin: 8px 0 12px 0
 {{-- ══ FIRMAS ══ --}}
 <table class="firma-tbl">
   <tr>
-    <td>
+    <td></td>
+    <td class="firma-cell">
       <div class="firma-line">
-        <div class="firma-name">{{ strtoupper($empleado->nombres) }} {{ strtoupper($empleado->apellidos) }}</div>
-        <div class="firma-sub">Firma del Empleado</div>
-        @if($duiNumero)
-        <div class="firma-doc">DUI: {{ $duiNumero }}</div>
-        @endif
+        <div class="firma-name">{{ strtoupper($firmante['nombre']) }}</div>
+        <div class="firma-sub">{{ $firmante['cargo'] }}</div>
+        <div class="firma-doc">Cadejo Brewing Company</div>
       </div>
     </td>
-    <td>
-      <div class="firma-line">
-        <div class="firma-name">Recursos Humanos</div>
-        <div class="firma-sub">Cadejo Brewing Company</div>
-      </div>
-    </td>
+    <td></td>
   </tr>
 </table>
 
