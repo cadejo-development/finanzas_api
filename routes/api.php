@@ -878,6 +878,8 @@ Route::prefix('rrhh/constancias')->middleware(['auth:sanctum', 'role:rrhh_admin,
     Route::post('{token}/pdf',  [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'pdf']);
 });
 Route::get('public/constancias/{token}', [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'verificar']);
+Route::get('rrhh/propinas-proporcion', [\App\Http\Controllers\Api\RRHH\PropinaProporcionController::class, 'index'])
+    ->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas']);
 Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,rrhh_analista,rrhh_analista_jr'])->group(function () {
     Route::get('personal',            [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'personal']);
 });
