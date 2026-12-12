@@ -18,8 +18,8 @@ body { font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 10px; color: #1
 .boleta-block .dates { font-size: 9px; color: #555; margin-top: 1px; }
 .boleta-block .badge { display: inline-block; font-size: 7.5px; font-weight: bold; text-transform: uppercase;
   padding: 2px 8px; border: none; border-radius: 8px; margin-top: 4px; color: #F5F2EC; background: #63181D; }
-.logo-cell { width: 56px; text-align: center; padding-left: 10px; }
-.logo-cell img { width: 50px; height: 50px; }
+.logo-cell { width: 84px; text-align: left; padding-right: 12px; }
+.logo-cell img { width: 72px; height: 72px; }
 hr.divider { border: none; border-top: 3px solid #BF3F20; margin: 8px 0 12px 0; }
 
 /* ── INFO EMPLEADO ── */
@@ -46,9 +46,11 @@ hr.divider { border: none; border-top: 3px solid #BF3F20; margin: 8px 0 12px 0; 
 .calc-tbl tr.total td { font-weight: bold; border-top: 1.5px solid #EB7439; border-bottom: none; background: #FBEDE6; color: #63181D; padding: 5px 8px; }
 
 /* ── NETO ── */
-.neto-line { font-size: 13px; font-weight: bold; margin-bottom: 22px; background: #121312; color: #F5F2EC; padding: 8px 12px; border-left: 5px solid #BF3F20; }
-.neto-line span.lbl { color: #D9D2C8; }
-.neto-line span.val { color: #EB7439; font-size: 14px; }
+.neto-line { width: 100%; border-collapse: collapse; font-size: 13px; font-weight: bold; margin-bottom: 22px; background: #121312; color: #F5F2EC; border-left: 5px solid #BF3F20; }
+.neto-line td { padding: 8px 12px; }
+.neto-line td.val { text-align: right; }
+.neto-line td.lbl { color: #D9D2C8; }
+.neto-line td.val { color: #EB7439; font-size: 14px; }
 
 /* ── FIRMAS ── */
 .firma-tbl { width: 100%; border-collapse: collapse; margin-top: 6px; }
@@ -70,6 +72,9 @@ hr.divider { border: none; border-top: 3px solid #BF3F20; margin: 8px 0 12px 0; 
 {{-- ══ HEADER ══ --}}
 <table class="header-tbl">
   <tr>
+    @if($logoB64)
+    <td class="logo-cell"><img src="{{ $logoB64 }}" alt="Logo" /></td>
+    @endif
     <td class="company-block">
       <div class="name">CADEJO BREWING COMPANY, S.A. DE C.V.</div>
       <div class="sub">Comprobante de Pago de Salario</div>
@@ -91,9 +96,6 @@ hr.divider { border: none; border-top: 3px solid #BF3F20; margin: 8px 0 12px 0; 
       <span class="badge">{{ ucfirst($planilla->estado) }}</span>
       @endif
     </td>
-    @if($logoB64)
-    <td class="logo-cell"><img src="{{ $logoB64 }}" alt="Logo" /></td>
-    @endif
   </tr>
 </table>
 <hr class="divider">
@@ -269,10 +271,12 @@ hr.divider { border: none; border-top: 3px solid #BF3F20; margin: 8px 0 12px 0; 
 </table>
 
 {{-- ══ NETO ══ --}}
-<div class="neto-line">
-  <span class="lbl">Sueldo Líquido: &nbsp;</span>
-  <span class="val">${{ number_format($linea->salario_neto, 2) }}</span>
-</div>
+<table class="neto-line">
+  <tr>
+    <td class="lbl">Sueldo Líquido:</td>
+    <td class="val">${{ number_format($linea->salario_neto, 2) }}</td>
+  </tr>
+</table>
 
 {{-- ══ FIRMAS ══ --}}
 <table class="firma-tbl">
