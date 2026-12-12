@@ -137,7 +137,6 @@ class PlanillaUnicaService
             [$n1, $n2]      = $this->partirNombres((string) $e->nombres);
             // Como Planillas: primer apellido + el resto como segundo apellido; casada vacío
             [$a1, $a2, $ac] = $this->partirApellidos((string) $e->apellidos);
-            if ($ac !== '') { $a2 = trim($a2 . ' ' . $ac); $ac = ''; }
 
             // Montos
             $salario   = round((float) $l->salario, 2);
@@ -253,14 +252,7 @@ class PlanillaUnicaService
         $t = $this->tokens($apellidos);
         $casada = '';
 
-        // "… DE X" al final, con al menos un apellido antes → apellido de casada
-        $n = count($t);
-        if ($n >= 3 && $t[$n - 2] === 'DE' && !in_array($t[$n - 1], self::PARTICULAS, true)
-            && !in_array($t[$n - 3], self::PARTICULAS, true)) {
-            $casada = $t[$n - 1];
-            $t = array_slice($t, 0, $n - 2);
-        }
-
+        // Como Planillas: "DE X" queda en el segundo apellido; casada siempre vacío
         // Agrupar partículas con la palabra siguiente
         $grupos = [];
         $buf = [];
