@@ -320,7 +320,7 @@ class PropinaCalculatorService
     }
 
     /**
-     * Aprueba el período y registra el sobrante generado.
+     * Aprueba el período y registra el sobrante generado (queda para la empresa).
      */
     public function aprobarPeriodo(PropinaPeriodo $periodo, int $userId): PropinaPeriodo
     {
@@ -332,8 +332,9 @@ class PropinaCalculatorService
                     'periodo_origen_id' => $periodo->id,
                     'monto_original'    => $periodo->sobrante_generado,
                     'monto_distribuido' => 0,
-                    'monto_pendiente'   => $periodo->sobrante_generado,
-                    'estado'            => 'pendiente',
+                    // El sobrante queda para la empresa: no se reparte en períodos siguientes
+                    'monto_pendiente'   => 0,
+                    'estado'            => 'empresa',
                 ]);
             }
 
