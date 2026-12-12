@@ -66,6 +66,14 @@ class PlanillaUnicaService
             ->get(['empleado_id', 'tipo', 'dias'])
             ->groupBy('empleado_id');
 
+        // Maternidad: el ISSS subsidia el 100%; el resto (enfermedad común, accidente) el 75%
+        $maternidad = DB::connection('rrhh')->table('incapacidades as i')
+            ->join('tipos_incapacidad as t', 't.id', '=', 'i.tipo_incapacidad_id')
+            ->whereIn('i.empleado_id', $empIds)
+            ->where('i.fecha_inicio', '<=', $fin->toDateString())->where('i.fecha_fin', '>=', $ini->toDateString())
+            ->whereRaw("LOWER(t.nombre) LIKE '%maternidad%'")
+            ->pluck('i.empleado_id')->map(fn($i) => (int) $i)->flip()->all();
+
         // ── Empleados, documentos, bajas ──────────────────────────────────────
         $emps = DB::connection('pgsql')->table('empleados')
             ->whereIn('id', $empIds)
@@ -127,8 +135,9 @@ class PlanillaUnicaService
 
             // Nombres
             [$n1, $n2]      = $this->partirNombres((string) $e->nombres);
+            // Como Planillas: primer apellido + el resto como segundo apellido; casada vacío
             [$a1, $a2, $ac] = $this->partirApellidos((string) $e->apellidos);
-            if ($ac !== '') $adv[] = "{$cod}: se tomó \"apellido de casada\" a partir de \"DE\" en los apellidos; revisar.";
+            if ($ac !== '') { $a2 = trim($a2 . ' ' . $ac); $ac = ''; }
 
             // Montos
             $salario   = round((float) $l->salario, 2);
@@ -140,8 +149,7 @@ class PlanillaUnicaService
             // Solo cuenta si redujo días: las incapacidades ISSS de hasta 3 días las paga Cadejo completas
             $incapacidad  = abs($m->whereIn('tipo', ['incapacidad_isss', 'incapacidad_privada'])->sum('dias')) > 0;
             $licencia     = abs($m->where('tipo', 'permiso_sin_goce')->sum('dias')) > 0;
-            $diasVac      = (int) abs($m->where('tipo', 'vacacion')->sum('dias'));
-            if ($vacacion > 0 && $diasVac === 0) $diasVac = 15;
+            $diasVac      = 15; // Planillas reporta siempre 15 días cuando hay vacación
             $ingreso      = $e->fecha_ingreso && Carbon::parse($e->fecha_ingreso)->between($ini, $fin);
             $retiro       = isset($bajas[$eid]);
 
@@ -157,7 +165,7 @@ class PlanillaUnicaService
             if ($incapacidad) $codigos[] = '06';
             if ($licencia)    $codigos[] = '05';
             if ($vacacion > 0) $codigos[] = $adicional > 0 ? '10' : '09';
-            if ($adicional > 0) $codigos[] = '02';
+            if ($adicional > 0 && $vacacion <= 0) $codigos[] = '02'; // 10 ya incluye el pago adicional
             if ($ipsfa)       $codigos[] = '13';
             if ($e->es_pensionado) $codigos[] = '04';
             $codigos = array_values(array_unique($codigos));
@@ -177,16 +185,18 @@ class PlanillaUnicaService
                     $c1, $c2,
                 ],
             ];
-            $filas[] = $base;
+            // Si todo el mes estuvo incapacitado (salario 0) solo va la fila 12
+            if (!($diasIsss > 0 && $salario <= 0 && $adicional <= 0 && $vacacion <= 0)) $filas[] = $base;
 
             // Segunda fila: cotización patronal por subsidio ISSS (código 12)
             if ($diasIsss > 0) {
                 $f12 = $base;
-                $f12['campos'][13] = round((float) $l->salario_base / 30 * $diasIsss, 2);
+                $pct = isset($maternidad[$eid]) ? 1.0 : 0.75;
+                $f12['campos'][13] = round((float) $l->salario_base / 30 * $diasIsss * $pct, 2);
                 $f12['campos'][14] = 0.0;
                 $f12['campos'][15] = 0.0;
                 $f12['campos'][16] = $diasIsss;
-                $f12['campos'][17] = 0;
+                $f12['campos'][17] = 8;
                 $f12['campos'][18] = 0;
                 $f12['campos'][19] = '12';
                 $f12['campos'][20] = '00';
