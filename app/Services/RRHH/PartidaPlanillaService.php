@@ -100,8 +100,8 @@ class PartidaPlanillaService
                 $cfg = $ctaAcr[$aid] ?? null;
                 $nom = $acrNom[$aid] ?? 'Acreedor';
                 if (!$cfg || !$cfg->cuenta) $adv["acr:$aid"] = "El acreedor \"$nom\" no tiene cuenta contable; se usó la de anticipos/préstamos a empleados.";
-                $add('ret_acreedor', 'H', (float) $o->monto, null, $cfg->cuenta ?? ($cta['ret_otros_desc'] ?? null), $nom);
-                $sumOrd += (float) $o->monto;
+                $add('ret_acreedor', 'H', abs((float) $o->monto), null, $cfg->cuenta ?? ($cta['ret_otros_desc'] ?? null), $nom);
+                $sumOrd += abs((float) $o->monto);
             }
             $resto = round((float) $l->otros_descuentos - $sumOrd, 2);
             if ($resto > 0) $add('ret_otros_desc', 'H', $resto);
