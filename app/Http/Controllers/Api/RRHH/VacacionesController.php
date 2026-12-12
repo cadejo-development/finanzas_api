@@ -110,6 +110,9 @@ class VacacionesController extends RRHHBaseController
                 'observaciones' => 'nullable|string|max:500',
             ]);
 
+            if (isset($validated['estado']) && $validated['estado'] !== $vacacion->estado && $this->esEmpleadoPropio($vacacion->empleado_id)) {
+                return response()->json(['success' => false, 'message' => 'No puedes aprobar ni rechazar tu propia solicitud; le corresponde a tu jefe.'], 403);
+            }
             $estadoAnterior = $vacacion->estado;
             $vacacion->update(array_merge($validated, ['aud_usuario' => Auth::user()->email]));
 

@@ -185,6 +185,9 @@ class PermisosController extends RRHHBaseController
                 }
             }
 
+            if (isset($validated['estado']) && $validated['estado'] !== $permiso->estado && $this->esEmpleadoPropio($permiso->empleado_id)) {
+                return response()->json(['success' => false, 'message' => 'No puedes aprobar ni rechazar tu propia solicitud; le corresponde a tu jefe.'], 403);
+            }
             $extra = ['aud_usuario' => Auth::user()->email];
             if (isset($validated['estado']) && in_array($validated['estado'], ['aprobado', 'rechazado'])) {
                 $user = Auth::user();

@@ -417,10 +417,10 @@ abstract class RRHHBaseController extends Controller
      */
     protected function estadoParaEmpleado(int $empleadoId, ?int $jefeId = null): string
     {
+        // Una solicitud propia SIEMPRE va a su jefe, sin importar el rol de quien la crea
+        if ($this->esEmpleadoPropio($empleadoId)) return 'pendiente';
         if ($this->esAdminRrhh() || $this->esAnalistaRrhh()) return 'aprobado';
         if ($this->esEmpleado()) return 'pendiente';
-        $esPropio = $this->esEmpleadoPropio($empleadoId);
-        if ($esPropio) return 'pendiente';
         if ($jefeId !== null && $jefeId === $empleadoId) return 'pendiente';
         return 'aprobado';
     }
