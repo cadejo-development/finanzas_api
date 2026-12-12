@@ -47,7 +47,15 @@ class NuevoColaboradorController extends RRHHBaseController
             $q->where('sucursal_id', (int) $request->sucursal_id);
         }
 
-        return response()->json(['success' => true, 'data' => $q->get()]);
+        $rows = $q->get();
+        // Centro de costo BRILO configurado para cada departamento (Contabilidad)
+        try {
+            $cecos = DB::connection('rrhh')->table('contab_ceco_departamento')
+                ->whereIn('departamento_id', $rows->pluck('id'))->get()->keyBy('departamento_id');
+            $rows = $rows->map(fn($d) => (array) $d + ['ceco' => $cecos[$d->id]->ceco ?? null, 'subceco' => $cecos[$d->id]->subceco ?? null]);
+        } catch (\Throwable) {}
+
+        return response()->json(['success' => true, 'data' => $rows]);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -236,6 +244,10 @@ class NuevoColaboradorController extends RRHHBaseController
                 'isss_numero'           => 'nullable|string|max:60',
                 'afp_entidad'           => 'nullable|string|max:60',
                 'afp_numero'            => 'nullable|string|max:60',
+                // Cuenta bancaria para el depósito del salario
+                'banco'                 => 'nullable|string|max:100',
+                'tipo_cuenta'           => 'nullable|in:ahorros,corriente',
+                'numero_cuenta'         => 'nullable|string|max:60',
                 // Acceso
                 'crear_cuenta'          => 'boolean',
                 // Período de prueba (solo para indefinidos)
@@ -409,6 +421,19 @@ class NuevoColaboradorController extends RRHHBaseController
                         'entidad_emisora' => $doc['entidad'],
                     ]);
                 }
+            }
+
+            // ── 5b. Cuenta bancaria (la ingresa RRHH en la contratación) ──
+            if (!empty($data['numero_cuenta'])) {
+                \App\Models\RRHH\ExpedienteCuentaBanco::create([
+                    'empleado_id'   => $empleadoId,
+                    'banco'         => $data['banco'] ?? null,
+                    'tipo_cuenta'   => $data['tipo_cuenta'] ?? null,
+                    'numero_cuenta' => preg_replace('/\s+/', '', $data['numero_cuenta']),
+                    'titular'       => $nombre,
+                    'es_principal'  => true,
+                    'aud_usuario'   => $audUsuario,
+                ]);
             }
 
             // ── 6. Contrato ────────────────────────────────────────────────
