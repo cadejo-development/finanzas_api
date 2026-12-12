@@ -264,7 +264,7 @@ class CentroReportesController extends Controller
     public function personal(Request $request): JsonResponse
     {
         $v = $request->validate([
-            'tipo' => 'required|in:altas,bajas,activo,cumpleanos,aniversarios',
+            'tipo' => 'required|in:altas,bajas,activo,cumpleanos,aniversarios,vacaciones',
             'anio' => 'nullable|integer|min:2020|max:2099',
             'mes'  => 'nullable|integer|min:1|max:12',
         ]);
@@ -295,6 +295,29 @@ class CentroReportesController extends Controller
                     ->map(function ($r) use ($anio) {
                         $r->anios = $anio - Carbon::parse($r->fecha_ingreso)->year;
                         $r->dia   = Carbon::parse($r->fecha_ingreso)->day;
+                        return $r;
+                    })->filter(fn($r) => $r->anios >= 1)->sortBy('dia')->values();
+                break;
+
+            case 'vacaciones':
+                // Art. 177 CT: al cumplir cada año de servicio, 15 días con 30% de recargo
+                $pagadas = DB::connection('rrhh')->table('planilla_lineas as pl')
+                    ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
+                    ->where('p.anio', $anio)->where('p.mes', $mes)->where('pl.estado', 'activo')
+                    ->where(fn($q) => $q->where('p.tipo_planilla', 'salarios')->orWhereNull('p.tipo_planilla'))
+                    ->groupBy('pl.empleado_id')->selectRaw('pl.empleado_id, SUM(COALESCE(pl.vacaciones,0)) AS v')
+                    ->pluck('v', 'empleado_id');
+                $filas = $base->where('e.activo', true)->whereNotNull('e.fecha_ingreso')
+                    ->whereRaw('EXTRACT(MONTH FROM e.fecha_ingreso) = ?', [$mes])->get()
+                    ->map(function ($r) use ($anio, $pagadas) {
+                        $fi = Carbon::parse($r->fecha_ingreso);
+                        $r->anios          = $anio - $fi->year;
+                        $r->dia            = $fi->day;
+                        $r->fecha_derecho  = Carbon::create($anio, $fi->month, min($fi->day, Carbon::create($anio, $fi->month, 1)->daysInMonth))->toDateString();
+                        $r->dias_vacacion  = 15;
+                        $r->monto_vacacion = round((float) $r->salario_base / 30 * 15 * 1.30, 2);
+                        $r->pagado_mes     = round((float) ($pagadas[$r->empleado_id] ?? 0), 2);
+                        $r->estado_pago    = $r->pagado_mes > 0 ? 'Pagada en planilla' : 'Pendiente';
                         return $r;
                     })->filter(fn($r) => $r->anios >= 1)->sortBy('dia')->values();
                 break;
@@ -345,10 +368,10 @@ class CentroReportesController extends Controller
         // El salario solo lo ven administrador de RRHH y técnico de planillas (no analistas)
         $u = $request->user();
         if (!$u->hasRole('rrhh_admin') && !$u->hasRole('tecnico_planillas')) {
-            $filas = collect($filas)->map(function ($r) { unset($r->salario_base); return $r; });
+            $filas = collect($filas)->map(function ($r) { unset($r->salario_base, $r->monto_vacacion, $r->pagado_mes); return $r; });
         }
 
-        if (!in_array($v['tipo'], ['aniversarios', 'cumpleanos', 'bajas'])) {
+        if (!in_array($v['tipo'], ['aniversarios', 'cumpleanos', 'bajas', 'vacaciones'])) {
             $filas = collect($filas)->sortBy([['sucursal', 'asc'], ['apellidos', 'asc']])->values();
         }
 
