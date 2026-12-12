@@ -856,7 +856,7 @@ class PlanillasController extends RRHHBaseController
             ->leftJoin('departamentos as d',  'd.id', '=', 'e.departamento_id')
             ->where('e.id', $empleadoId)
             ->select(
-                'e.id', 'e.codigo', 'e.nombres', 'e.apellidos',
+                'e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'e.fecha_ingreso',
                 'c.nombre as cargo_nombre',
                 's.nombre as sucursal_nombre',
                 'd.nombre as departamento_nombre'
@@ -873,6 +873,7 @@ class PlanillasController extends RRHHBaseController
             'cargo'     => $empleado->cargo_nombre ? (object)['nombre' => $empleado->cargo_nombre] : null,
             'sucursal'  => $empleado->sucursal_nombre ? (object)['nombre' => $empleado->sucursal_nombre] : null,
             'departamento' => $empleado->departamento_nombre ? (object)['nombre' => $empleado->departamento_nombre] : null,
+            'fecha_ingreso' => $empleado->fecha_ingreso,
         ];
 
         $meses = ['', 'enero','febrero','marzo','abril','mayo','junio',
@@ -889,9 +890,16 @@ class PlanillasController extends RRHHBaseController
         $docs = DB::connection('rrhh')
             ->table('expediente_documentos')
             ->where('empleado_id', $empleadoId)
-            ->whereIn('tipo', ['dui', 'pasaporte', 'carnet_residente', 'afp'])
+            ->whereIn('tipo', ['dui', 'pasaporte', 'carnet_residente', 'afp', 'isss'])
             ->get()
             ->keyBy('tipo');
+
+        $isssNumero = $docs->get('isss')?->numero;
+
+        // Cuenta bancaria principal (en la boleta se muestra enmascarada)
+        $cuentaBanco = DB::connection('rrhh')->table('expediente_cuentas_banco')
+            ->where('empleado_id', $empleadoId)->where('es_principal', true)
+            ->first(['banco', 'numero_cuenta']);
 
         $duiNumero = $docs->get('dui')?->numero
                   ?? $docs->get('pasaporte')?->numero
@@ -911,6 +919,8 @@ class PlanillasController extends RRHHBaseController
             'duiNumero'  => $duiNumero,
             'afpNombre'  => $afpNombre,
             'afpNumero'  => $afpNumero,
+            'isssNumero' => $isssNumero,
+            'cuentaBanco'=> $cuentaBanco,
         ])->setPaper('letter', 'portrait');
 
         $filename = "boleta_{$empleado->codigo}_Q{$planilla->quincena}_{$planilla->anio}_{$planilla->mes}.pdf";
