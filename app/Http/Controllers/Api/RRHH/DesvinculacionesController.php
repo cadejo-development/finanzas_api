@@ -228,6 +228,94 @@ class DesvinculacionesController extends RRHHBaseController
     }
 
     /**
+     * GET /api/rrhh/desvinculaciones/{id}/finiquito — PDF del finiquito (pago con cheque).
+     * Incluye la última quincena de planilla donde se cargó la liquidación.
+     */
+    public function finiquito(int $id)
+    {
+        $d = Desvinculacion::findOrFail($id);
+        abort_if(!$d->liq_registrada_en, 422, 'Primero guarda la liquidación.');
+
+        $e = DB::connection('pgsql')->table('empleados as e')
+            ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+            ->where('e.id', $d->empleado_id)
+            ->first(['e.codigo', 'e.nombres', 'e.apellidos', 'e.fecha_ingreso', 'c.nombre as cargo']);
+        $dui = DB::connection('rrhh')->table('expediente_documentos')
+            ->where('empleado_id', $d->empleado_id)->where('tipo', 'dui')->value('numero');
+
+        // Línea de planilla donde quedó cargada la liquidación (salario final + liquidación − descuentos)
+        $mov = DB::connection('rrhh')->table('planilla_movimientos')
+            ->where('tipo', 'otro_ingreso')->where('referencia_id', $id)->where('estado', 'activo')
+            ->where('concepto', \App\Http\Controllers\Api\RRHH\PlanillasController::CONCEPTO_LIQUIDACION)
+            ->orderByDesc('id')->first();
+        $linea = $planilla = null;
+        if ($mov) {
+            $planilla = DB::connection('rrhh')->table('planillas')->where('id', $mov->planilla_id)->first();
+            $linea = DB::connection('rrhh')->table('planilla_lineas')
+                ->where('planilla_id', $mov->planilla_id)->where('empleado_id', $d->empleado_id)->first();
+        }
+
+        $liq = [
+            'indemnizacion' => (float) $d->liq_indemnizacion,
+            'vacacion'      => (float) $d->liq_vacacion,
+            'aguinaldo'     => (float) $d->liq_aguinaldo,
+            'otros'         => (float) $d->liq_otros,
+            'total'         => (float) $d->liq_total,
+        ];
+        $salarioFinal = $linea ? round((float) $linea->salario_neto - (float) ($linea->otros_ingresos ?? 0) + (float) $linea->total_descuentos_empleado, 2) : 0.0;
+        $descuentos   = $linea ? round((float) $linea->total_descuentos_empleado, 2) : 0.0;
+        $totalCheque  = $linea ? round((float) $linea->salario_neto, 2) : $liq['total'];
+
+        $logoB64 = null;
+        try {
+            $logo = @file_get_contents('https://cadejo-storage.s3.us-east-2.amazonaws.com/public/logo2.png');
+            if ($logo) $logoB64 = 'data:image/png;base64,' . base64_encode($logo);
+        } catch (\Throwable) {}
+
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('rrhh.finiquito', [
+            'd' => $d, 'e' => $e, 'dui' => $dui, 'liq' => $liq, 'linea' => $linea, 'planilla' => $planilla,
+            'salarioFinal' => $salarioFinal, 'descuentos' => $descuentos, 'totalCheque' => $totalCheque,
+            'totalLetras' => $this->montoEnLetras($totalCheque), 'logoB64' => $logoB64,
+        ])->setPaper('letter', 'portrait');
+
+        return $pdf->download('finiquito_' . ($e->codigo ?? $d->empleado_id) . '.pdf');
+    }
+
+    /** 1234.56 → "MIL DOSCIENTOS TREINTA Y CUATRO 56/100 DÓLARES" */
+    private function montoEnLetras(float $monto): string
+    {
+        $entero = (int) floor($monto);
+        $cent   = (int) round(($monto - $entero) * 100);
+        if ($cent === 100) { $entero++; $cent = 0; }
+        $txt = $entero === 0 ? 'CERO' : $this->numeroLetras($entero);
+        return trim($txt) . ' ' . str_pad((string) $cent, 2, '0', STR_PAD_LEFT) . '/100 DÓLARES DE LOS ESTADOS UNIDOS DE AMÉRICA';
+    }
+
+    private function numeroLetras(int $n): string
+    {
+        $u = ['', 'UNO', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE', 'DIEZ', 'ONCE', 'DOCE', 'TRECE',
+              'CATORCE', 'QUINCE', 'DIECISÉIS', 'DIECISIETE', 'DIECIOCHO', 'DIECINUEVE', 'VEINTE', 'VEINTIUNO', 'VEINTIDÓS',
+              'VEINTITRÉS', 'VEINTICUATRO', 'VEINTICINCO', 'VEINTISÉIS', 'VEINTISIETE', 'VEINTIOCHO', 'VEINTINUEVE'];
+        $dec = ['', '', '', 'TREINTA', 'CUARENTA', 'CINCUENTA', 'SESENTA', 'SETENTA', 'OCHENTA', 'NOVENTA'];
+        $cen = ['', 'CIENTO', 'DOSCIENTOS', 'TRESCIENTOS', 'CUATROCIENTOS', 'QUINIENTOS', 'SEISCIENTOS', 'SETECIENTOS',
+                'OCHOCIENTOS', 'NOVECIENTOS'];
+        if ($n >= 1000000) {
+            $m = intdiv($n, 1000000);
+            return ($m === 1 ? 'UN MILLÓN' : $this->numeroLetras($m) . ' MILLONES') . ($n % 1000000 ? ' ' . $this->numeroLetras($n % 1000000) : '');
+        }
+        if ($n >= 1000) {
+            $m = intdiv($n, 1000);
+            return ($m === 1 ? 'MIL' : $this->numeroLetras($m) . ' MIL') . ($n % 1000 ? ' ' . $this->numeroLetras($n % 1000) : '');
+        }
+        if ($n >= 100) {
+            if ($n === 100) return 'CIEN';
+            return $cen[intdiv($n, 100)] . ($n % 100 ? ' ' . $this->numeroLetras($n % 100) : '');
+        }
+        if ($n < 30) return $u[$n];
+        return $dec[intdiv($n, 10)] . ($n % 10 ? ' Y ' . $u[$n % 10] : '');
+    }
+
+    /**
      * PUT /api/rrhh/desvinculaciones/{id}/liquidacion
      */
     public function guardarLiquidacion(Request $request, int $id): JsonResponse

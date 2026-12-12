@@ -388,7 +388,14 @@ class PlanillasController extends RRHHBaseController
             ->get()
             ->keyBy('empleado_id');
 
-        $filas = $planilla->lineas->map(function ($l) use ($empleados, $cuentasMap, $afpMap) {
+        // Retiros con liquidación en esta planilla: se pagan con cheque (finiquito), no por banco
+        $conCheque = DB::connection('rrhh')->table('planilla_movimientos')
+            ->where('planilla_id', $planilla->id)->where('tipo', 'otro_ingreso')
+            ->where('concepto', self::CONCEPTO_LIQUIDACION)->where('estado', 'activo')
+            ->pluck('empleado_id')->map(fn($i) => (int) $i)->flip()->all();
+
+        $filas = $planilla->lineas->map(function ($l) use ($empleados, $cuentasMap, $afpMap, $conCheque) {
+            $esCheque = isset($conCheque[(int) $l->empleado_id]);
             $emp    = $empleados[$l->empleado_id] ?? null;
             $cuenta = $cuentasMap[$l->empleado_id] ?? null;
             $afpDoc = $afpMap[$l->empleado_id] ?? null;
@@ -415,7 +422,9 @@ class PlanillasController extends RRHHBaseController
 
             // Observaciones — alertas de datos faltantes o inconsistencias
             $obs = [];
-            if (!$cuenta) {
+            if ($esCheque) {
+                $obs[] = 'Retiro: pago con cheque y finiquito (no se deposita)';
+            } elseif (!$cuenta) {
                 $obs[] = 'Sin cuenta BAC configurada';
             }
             if (!$afpDoc || $afpEntidad === '') {
@@ -464,9 +473,10 @@ class PlanillasController extends RRHHBaseController
                 'isss_patronal'             => (float) $l->isss_patronal,
                 'insaforp'                  => (float) $l->insaforp_patronal,
                 'total_patronal'            => (float) $l->total_patronal,
-                'forma_pago'                => 'Transferencia',
-                'cuenta_banco'              => $cuenta?->banco ?? '',
-                'numero_cuenta'             => $cuenta?->numero_cuenta ?? '',
+                'otros_ingresos'            => (float) ($l->otros_ingresos ?? 0),
+                'forma_pago'                => $esCheque ? 'Cheque' : 'Transferencia',
+                'cuenta_banco'              => $esCheque ? '' : ($cuenta?->banco ?? ''),
+                'numero_cuenta'             => $esCheque ? '' : ($cuenta?->numero_cuenta ?? ''),
                 'observaciones'             => implode(' | ', $obs),
             ];
         })->sortBy(fn($f) => strtolower($f['apellidos'] ?? ''))->values();
