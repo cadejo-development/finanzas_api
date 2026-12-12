@@ -861,6 +861,7 @@ Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tec
     Route::get('consolidada',         [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'consolidada']);
     Route::get('costo-patronal',      [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'costoPatronal']);
     Route::get('descuentos-acreedor', [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'descuentosAcreedor']);
+    Route::get('spu',                 [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'spu']);
 });
 Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,rrhh_analista,rrhh_analista_jr'])->group(function () {
     Route::get('personal',            [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'personal']);

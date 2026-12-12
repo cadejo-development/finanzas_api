@@ -357,6 +357,42 @@ class CentroReportesController extends Controller
         ]]);
     }
 
+    // ─── Planilla Única (SPU) ────────────────────────────────────────────────
+
+    /**
+     * GET /rrhh/reportes/spu?anio&mes&nit&patronal&centro[&formato=csv]
+     * Vista previa (JSON) o archivo CSV para cargar en el SPU de la SSF.
+     */
+    public function spu(Request $request, \App\Services\RRHH\PlanillaUnicaService $svc)
+    {
+        $v = $request->validate([
+            'anio'     => 'required|integer|min:2020|max:2099',
+            'mes'      => 'required|integer|min:1|max:12',
+            'nit'      => ['required', 'regex:/^\d{14}$/'],
+            'patronal' => ['required', 'regex:/^\d{9}$/'],
+            'centro'   => ['required', 'regex:/^\d{3}$/'],
+            'formato'  => 'nullable|in:json,csv',
+        ], [
+            'nit.regex'      => 'El NIT del empleador debe tener 14 dígitos, sin guiones.',
+            'patronal.regex' => 'El número patronal debe tener 9 dígitos.',
+            'centro.regex'   => 'El centro de trabajo debe tener 3 dígitos (ej. 001).',
+        ]);
+
+        $r = $svc->generar((int) $v['anio'], (int) $v['mes'], [
+            'nit' => $v['nit'], 'patronal' => $v['patronal'], 'centro' => $v['centro'],
+        ]);
+
+        if (($v['formato'] ?? 'json') === 'csv') {
+            $nombre = 'SPU-' . ($r['resumen']['periodo'] ?? '') . '-' . $v['patronal'] . '.csv';
+            return response($svc->aCsv($r['filas']), 200, [
+                'Content-Type'        => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="' . $nombre . '"',
+            ]);
+        }
+
+        return response()->json(['success' => true, 'data' => $r]);
+    }
+
     // ─── Helpers ─────────────────────────────────────────────────────────────
 
     private function validarPeriodo(Request $request, bool $conTipo = false): array
