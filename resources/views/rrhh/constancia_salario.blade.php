@@ -21,8 +21,8 @@ td { vertical-align: top; }
 /* Membrete */
 .membrete { background: #121312; border-bottom: 5px solid #BF3F20; }
 .membrete td { vertical-align: middle; }
-.membrete .logo { width: 96px; padding: 16px 0 16px 46px; }
-.membrete .logo img { width: 68px; height: 68px; }
+.membrete .logo { width: 140px; padding: 12px 0 12px 40px; }
+.membrete .logo img { width: 100px; height: 100px; }
 .membrete .emp { padding: 16px 12px; color: #F5F2EC; }
 .membrete .emp .n { font-size: 15px; font-weight: bold; letter-spacing: .3px; }
 .membrete .emp .s { font-size: 8px; color: #BFB5A9; letter-spacing: 1.6px; text-transform: uppercase; margin-top: 3px; }
