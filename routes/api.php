@@ -889,6 +889,11 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_plan
     Route::get('contabilidad/config',        [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'config']);
     Route::put('contabilidad/config',        [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'guardar']);
 });
+Route::prefix('rrhh/contabilidad')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas'])->group(function () {
+    Route::get('centros-costo',            [\App\Http\Controllers\Api\RRHH\CentrosCostoController::class, 'index']);
+    Route::post('centros-costo/importar',  [\App\Http\Controllers\Api\RRHH\CentrosCostoController::class, 'importar']);
+    Route::put('unidades/{id}/ceco',       [\App\Http\Controllers\Api\RRHH\CentrosCostoController::class, 'asignar']);
+});
 Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,rrhh_analista,rrhh_analista_jr'])->group(function () {
     Route::get('personal',            [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'personal']);
 });
