@@ -823,6 +823,23 @@ class PlanillaSalariosService
             ];
         }
 
+        // Pérdida de séptimo (una por semana lunes-domingo con ausencia injustificada)
+        foreach (self::semanasConAusencia($ctx['ausencias']->where('empleado_id', $eid)) as $lunes) {
+            $rows[] = [
+                'planilla_id'  => $planillaId,
+                'empleado_id'  => $eid,
+                'tipo'         => 'ausencia',
+                'concepto'     => 'Pérdida de séptimo',
+                'fecha_inicio' => $lunes,
+                'fecha_fin'    => Carbon::parse($lunes)->addDays(6)->toDateString(),
+                'dias'         => -1,
+                'monto'        => null,
+                'referencia_id'=> null,
+                'created_at'   => now(),
+                'updated_at'   => now(),
+            ];
+        }
+
         // Suspensiones disciplinarias
         foreach ($ctx['suspensiones']->filter(fn($s) => $s->amonestacion?->empleado_id === $eid) as $s) {
             $rows[] = [
@@ -1011,6 +1028,16 @@ class PlanillaSalariosService
             ->where('fecha_inicio', '<=', $hasta->toDateString())
             ->where('fecha_fin',    '>=', $desde->toDateString())
             ->get();
+    }
+
+    /** Lunes (Y-m-d) de cada semana distinta con al menos una ausencia injustificada. */
+    public static function semanasConAusencia($ausencias): array
+    {
+        $sem = [];
+        foreach ($ausencias as $a) {
+            $sem[Carbon::parse($a->fecha)->startOfWeek(Carbon::MONDAY)->toDateString()] = true;
+        }
+        return array_keys($sem);
     }
 
     public function getAusencias(array $empIds, Carbon $desde, Carbon $hasta): \Illuminate\Support\Collection
@@ -1301,6 +1328,8 @@ class PlanillaSalariosService
         foreach ($ausencias->where('empleado_id', $eid) as $a) {
             $total += 1;
         }
+        // Pérdida de séptimo: 1 día por cada semana (lunes a domingo) con ausencia injustificada (Art. 174 CT)
+        $total += count(self::semanasConAusencia($ausencias->where('empleado_id', $eid)));
 
         $total += $suspensiones
             ->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)
