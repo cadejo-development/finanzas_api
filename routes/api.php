@@ -557,6 +557,7 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
     Route::get('dashboard/indicadores',      [\App\Http\Controllers\Api\RRHH\DashboardIndicadoresController::class, 'index'])
         ->middleware('role:rrhh_admin,tecnico_planillas,portal_admin,rrhh_analista,rrhh_analista_jr');
     Route::get('pendientes-revision',        [DashboardRRHHController::class, 'pendientesRevision']);
+    Route::get('mi-equipo',                  [\App\Http\Controllers\Api\RRHH\MiEquipoController::class, 'index']);
 
     // Calendario de equipo
     Route::get('calendario', [CalendarioController::class, 'index']);
