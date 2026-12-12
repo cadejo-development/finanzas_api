@@ -49,8 +49,8 @@ hr.divider { border: none; border-top: 3px solid #BF3F20; margin: 8px 0 12px 0; 
 .neto-line { width: 100%; border-collapse: collapse; font-size: 13px; font-weight: bold; margin-bottom: 22px; background: #121312; color: #F5F2EC; border-left: 5px solid #BF3F20; }
 .neto-line td { padding: 8px 12px; }
 .neto-line td.val { text-align: right; }
-.neto-line td.lbl { color: #D9D2C8; }
-.neto-line td.val { color: #EB7439; font-size: 14px; }
+.neto-line td.lbl { color: #D9D2C8; text-align: right; padding-right: 6px; }
+.neto-line td.val { color: #EB7439; font-size: 14px; width: 1%; white-space: nowrap; }
 
 /* ── FIRMAS ── */
 .firma-tbl { width: 100%; border-collapse: collapse; margin-top: 6px; }
