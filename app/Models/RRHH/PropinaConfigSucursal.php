@@ -11,7 +11,7 @@ class PropinaConfigSucursal extends Model
 
     protected $fillable = [
         'sucursal_id', 'nombre_grupo',
-        'pct_propina_sobre_venta', 'pct_distribucion_empleados',
+        'pct_propina_sobre_venta', 'pct_distribucion_empleados', 'monto_fijo_mensual',
         'dias_quincena_1', 'dias_quincena_2',
         'activa', 'notas',
     ];

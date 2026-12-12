@@ -195,12 +195,19 @@ class PropinasController extends RRHHBaseController
             return response()->json(['success' => false, 'message' => 'El período ya fue aprobado.'], 422);
         }
 
+        // En sucursales con propina fija mensual la venta no es necesaria
+        $fijo = (float) (\App\Models\RRHH\PropinaConfigSucursal::where('sucursal_id', $periodo->sucursal_id)->value('monto_fijo_mensual') ?? 0) > 0;
+        $req  = $fijo ? 'nullable' : 'required';
         $validated = $request->validate([
-            'venta_quincena'            => 'required|numeric|min:0',
-            'propina_total_recolectada' => 'required|numeric|min:0',
+            'venta_quincena'            => "$req|numeric|min:0",
+            'propina_total_recolectada' => "$req|numeric|min:0",
             'dias_quincena'             => 'sometimes|integer|min:1|max:16',
         ]);
 
+        if ($fijo) {
+            $validated['venta_quincena'] ??= 0;
+            $validated['propina_total_recolectada'] ??= 0;
+        }
         $periodo->update($validated);
 
         $periodo = $this->calculator->calcularPeriodo($periodo);

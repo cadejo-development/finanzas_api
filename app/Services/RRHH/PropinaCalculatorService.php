@@ -278,7 +278,11 @@ class PropinaCalculatorService
 
         // Calcular propina tabla y valor punto
         $ventaSinIva   = (float) $periodo->venta_quincena;
-        $propinaTabla  = round($ventaSinIva * $pctPropina * $pctDist, 2);
+        // Sucursal con propina fija mensual: se reparte la mitad en cada quincena, sin depender de la venta
+        $fijoMensual   = $config ? (float) ($config->monto_fijo_mensual ?? 0) : 0.0;
+        $propinaTabla  = $fijoMensual > 0
+            ? round($fijoMensual / 2, 2)
+            : round($ventaSinIva * $pctPropina * $pctDist, 2);
         $valorPunto    = $puntosTotal > 0 ? round($propinaTabla / $puntosTotal, 4) : 0.0;
 
         // Sobrante pendiente de períodos anteriores
