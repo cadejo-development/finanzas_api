@@ -16,12 +16,22 @@ class MiEquipoController extends RRHHBaseController
     /** GET /rrhh/mi-equipo */
     public function index(): JsonResponse
     {
-        $ids = $this->getSubordinadosIds();
         $propioId = null;
         try { $propioId = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
-        $ids = array_values(array_diff($ids, [$propioId]));
-        // Toda el área se ve; solo la línea directa se resuelve
-        $linea = array_flip($this->getLineaDirectaIds());
+
+        // El equipo se arma con el organigrama, sin importar el rol (un admin de RRHH que
+        // también es jefe ve SU unidad, no toda la empresa). Toda el área se ve;
+        // solo la línea directa se resuelve.
+        $area  = $propioId ? $this->areaPorJerarquia((int) $propioId) : null;
+        $lin   = $propioId ? $this->lineaPorJerarquia((int) $propioId) : null;
+        if ($area === null) {
+            // No es jefe de ninguna unidad: jefaturas por sucursal (no aplica a RRHH, que ve todo en sus módulos)
+            $esRrhh = $this->esAdminRrhh() || $this->esAnalistaRrhh();
+            $area = $esRrhh ? [] : $this->getSubordinadosIds();
+            $lin  = $esRrhh ? [] : $this->getLineaDirectaIds();
+        }
+        $ids   = array_values(array_diff(array_unique(array_merge($area, $lin ?? [])), [$propioId]));
+        $linea = array_flip($lin ?? []);
 
         $hoy = now()->startOfDay();
         $h   = $hoy->toDateString();
