@@ -262,6 +262,10 @@ class DesvinculacionesController extends RRHHBaseController
             'aud_usuario'           => Auth::user()->email,
         ]);
 
-        return response()->json(['success' => true, 'data' => ['total' => $total]]);
+        // Ya ajustada por Planillas: se carga como "otro ingreso" en la planilla de la quincena del retiro
+        $planilla = app(\App\Http\Controllers\Api\RRHH\PlanillasController::class)
+            ->aplicarLiquidacionEnPlanilla($id, (int) $d->empleado_id, $d->fecha_efectiva->toDateString(), $total);
+
+        return response()->json(['success' => true, 'data' => ['total' => $total, 'planilla' => $planilla]]);
     }
 }

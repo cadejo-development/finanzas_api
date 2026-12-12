@@ -1267,6 +1267,64 @@ class PlanillasController extends RRHHBaseController
         ]);
     }
 
+    public const CONCEPTO_LIQUIDACION = 'Liquidación por retiro (indemnización, vacación y aguinaldo proporcionales)';
+
+    /**
+     * Carga (o actualiza) la liquidación de una desvinculación como "otro ingreso" en la planilla
+     * de salarios en borrador que cubre la fecha del retiro. No cotiza ISSS/AFP ni renta.
+     * Devuelve ['aplicada' => bool, 'mensaje' => string, 'planilla_id' => ?int].
+     */
+    public function aplicarLiquidacionEnPlanilla(int $desvinculacionId, int $empleadoId, string $fechaRetiro, float $monto): array
+    {
+        $existente = PlanillaMovimiento::where('tipo', 'otro_ingreso')
+            ->where('referencia_id', $desvinculacionId)
+            ->where('concepto', self::CONCEPTO_LIQUIDACION)
+            ->where('estado', 'activo')->first();
+
+        if ($existente) {
+            $pl = Planilla::find($existente->planilla_id);
+            if (!$pl || $pl->estado !== 'borrador') {
+                return ['aplicada' => false, 'planilla_id' => $existente->planilla_id,
+                    'mensaje' => 'La liquidación ya está en una planilla cerrada; el cambio no se aplicó a la planilla.'];
+            }
+            $existente->update(['monto' => round($monto, 2), 'estado' => $monto > 0 ? 'activo' : 'anulado']);
+            $this->ajustarLineaTrasMov($pl->id, $empleadoId);
+            $this->svc->recalcularTotalesPlanilla($pl->fresh());
+            return ['aplicada' => true, 'planilla_id' => $pl->id,
+                'mensaje' => "Otro ingreso actualizado en la planilla Q{$pl->quincena} {$pl->mes}/{$pl->anio}."];
+        }
+
+        if ($monto <= 0) return ['aplicada' => false, 'planilla_id' => null, 'mensaje' => 'Liquidación en cero; no se cargó a planilla.'];
+
+        $pl = Planilla::where('estado', 'borrador')
+            ->where(fn($q) => $q->where('tipo_planilla', 'salarios')->orWhereNull('tipo_planilla'))
+            ->whereDate('fecha_inicio', '<=', $fechaRetiro)->whereDate('fecha_fin', '>=', $fechaRetiro)
+            ->whereExists(fn($q) => $q->from('planilla_lineas')->whereColumn('planilla_lineas.planilla_id', 'planillas.id')
+                ->where('planilla_lineas.empleado_id', $empleadoId))
+            ->orderByDesc('id')->first();
+
+        if (!$pl) {
+            return ['aplicada' => false, 'planilla_id' => null,
+                'mensaje' => 'No hay planilla en borrador de la quincena del retiro con este empleado; vuelve a guardar la liquidación cuando se genere.'];
+        }
+
+        PlanillaMovimiento::create([
+            'planilla_id'   => $pl->id,
+            'empleado_id'   => $empleadoId,
+            'tipo'          => 'otro_ingreso',
+            'concepto'      => self::CONCEPTO_LIQUIDACION,
+            'monto'         => round($monto, 2),
+            'dias'          => 0,
+            'referencia_id' => $desvinculacionId,
+            'estado'        => 'activo',
+        ]);
+        $this->ajustarLineaTrasMov($pl->id, $empleadoId);
+        $this->svc->recalcularTotalesPlanilla($pl->fresh());
+
+        return ['aplicada' => true, 'planilla_id' => $pl->id,
+            'mensaje' => "Cargada como otro ingreso en la planilla Q{$pl->quincena} {$pl->mes}/{$pl->anio}."];
+    }
+
     /**
      * PUT /api/rrhh/planillas/{id}/movimientos/{movId}
      * Actualiza monto/dias de un movimiento (solo planillas borrador, no orden_descuento).

@@ -50,7 +50,8 @@ class PlanillaUnicaService
             ->selectRaw('empleado_id,
                 SUM(salario_proporcional)                       AS salario,
                 SUM(COALESCE(monto_horas_extras,0) + COALESCE(monto_nocturnidades,0) + COALESCE(salario_asueto,0)
-                    + COALESCE(comisiones,0) + COALESCE(bonificaciones,0)) AS adicional,
+                    + COALESCE(comisiones,0) + COALESCE(bonificaciones,0)
+                    + COALESCE(otros_ingresos,0)) AS adicional, -- otros ingresos: liquidación de retiros
                 SUM(COALESCE(vacaciones,0))                     AS vacacion,
                 SUM(dias_laborados)                             AS dias,
                 MAX(salario_base)                               AS salario_base,
@@ -90,9 +91,7 @@ class PlanillaUnicaService
             ->whereIn('empleado_id', $empIds)
             ->whereBetween('fecha_efectiva', [$ini->toDateString(), $fin->toDateString()])
             ->where(fn($q) => $q->whereNull('estado')->orWhereNotIn('estado', ['rechazada', 'rechazado', 'cancelada', 'pendiente']))
-            ->get(\Illuminate\Support\Facades\Schema::connection('rrhh')->hasColumn('desvinculaciones', 'liq_total')
-                ? ['empleado_id', 'fecha_efectiva', 'liq_total'] : ['empleado_id', 'fecha_efectiva'])
-            ->keyBy('empleado_id');
+            ->pluck('fecha_efectiva', 'empleado_id');
 
         $filas = [];
         $adv   = [];
@@ -142,10 +141,7 @@ class PlanillaUnicaService
 
             // Montos
             $salario   = round((float) $l->salario, 2);
-            // Retiro: la liquidación registrada en la desvinculación (indemnización, vacación y aguinaldo
-            // proporcionales y otros) se reporta como pago adicional
-            $liquidacion = round((float) ($bajas[$eid]->liq_total ?? 0), 2);
-            $adicional = round((float) $l->adicional + $liquidacion, 2);
+            $adicional = round((float) $l->adicional, 2);
             $vacacion  = round((float) $l->vacacion, 2);
 
             // Eventos
