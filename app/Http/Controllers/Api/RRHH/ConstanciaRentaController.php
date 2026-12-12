@@ -48,7 +48,7 @@ class ConstanciaRentaController extends Controller
             'nitEmpresa' => self::NIT_EMPRESA,
             'direccion'  => self::DIRECCION,
             'firmante'   => $this->firmante(),
-            'fechaTexto' => 'San Salvador, ' . $this->fechaEnLetras($fecha) . '.',
+            'fechaTexto' => 'San Salvador, ' . $this->fechaCorta($fecha),
             'logoB64'    => $logoB64,
         ])->setPaper('letter');
 
@@ -69,7 +69,9 @@ class ConstanciaRentaController extends Controller
             ->groupBy('l.empleado_id')
             ->selectRaw("l.empleado_id,
                 SUM(COALESCE(l.salario_proporcional,0) + COALESCE(l.salario_asueto,0) + COALESCE(l.monto_horas_extras,0)
-                    + COALESCE(l.monto_nocturnidades,0) + COALESCE(l.bonificaciones,0) + COALESCE(l.comisiones,0)) AS sueldos,
+                    + COALESCE(l.monto_nocturnidades,0)) AS sueldos,
+                SUM(COALESCE(l.bonificaciones,0)) AS bonificaciones,
+                SUM(COALESCE(l.comisiones,0))     AS comisiones,
                 SUM(COALESCE(l.vacaciones,0))     AS vacaciones,
                 SUM(COALESCE(l.otros_ingresos,0)) AS otros_no_gravados,
                 SUM(COALESCE(l.isss_empleado,0))  AS isss,
@@ -113,7 +115,9 @@ class ConstanciaRentaController extends Controller
 
             $sueldos    = round((float) ($s->sueldos ?? 0), 2);
             $vacaciones = round((float) ($s->vacaciones ?? 0), 2);
-            $devengado  = round($sueldos + $vacaciones, 2);
+            $bonif      = round((float) ($s->bonificaciones ?? 0), 2);
+            $comis      = round((float) ($s->comisiones ?? 0), 2);
+            $devengado  = round($sueldos + $vacaciones + $bonif + $comis, 2);
 
             $aguBruto   = round((float) ($a->aguinaldo_bruto ?? 0), 2);
             $exencion   = (float) ($a->exencion_isr ?? 1500);
@@ -122,10 +126,11 @@ class ConstanciaRentaController extends Controller
 
             $afp   = round((float) ($s->afp ?? 0), 2);
             $isss  = round((float) ($s->isss ?? 0), 2);
-            $gravado      = round($devengado + $aguGravado - $afp, 2);
+            $subtotal     = round($devengado + $aguGravado, 2);
+            $gravado      = round($subtotal - $afp, 2);
             $sujeto       = round($gravado - $isss, 2);
             $otrosNoGrav  = round((float) ($s->otros_no_gravados ?? 0), 2);
-            $noGravados   = round($afp + $aguExento + $otrosNoGrav, 2);
+            $noGravados   = round($aguExento + $otrosNoGrav, 2);
 
             $rentaDep  = round((float) ($s->renta ?? 0) + (float) ($a->isr_aguinaldo ?? 0), 2);
             $honor     = round((float) ($h->honorarios ?? 0), 2);
@@ -136,12 +141,13 @@ class ConstanciaRentaController extends Controller
 
             $out[] = [
                 'codigo' => $e->codigo, 'nombre' => mb_strtoupper(trim($e->apellidos . ' ' . $e->nombres)), 'nit' => $nit,
-                'sueldos' => $sueldos, 'vacaciones' => $vacaciones, 'devengado' => $devengado,
+                'sueldos' => $sueldos, 'vacaciones' => $vacaciones, 'bonificaciones' => $bonif, 'comisiones' => $comis,
+                'devengado' => $devengado, 'subtotal_gravado' => $subtotal,
                 'aguinaldo_gravado' => $aguGravado, 'aguinaldo_exento' => $aguExento,
                 'afp' => $afp, 'isss' => $isss, 'gravado' => $gravado, 'sujeto' => $sujeto,
                 'honorarios' => $honor, 'otros_no_gravados' => $otrosNoGrav, 'no_gravados' => $noGravados,
                 'renta_dependencia' => $rentaDep, 'renta_sin_dependencia' => $rentaSin,
-                'total_retenciones' => round($rentaDep + $rentaSin + $isss + $afp, 2),
+                'total_retenciones' => round($rentaDep + $rentaSin, 2),
                 'meses' => (int) ($s->meses ?? 0),
                 'preliminar' => !$anioCerrado || (int) ($s->borradores ?? 0) > 0 || (($a->estado ?? 'cerrada') !== 'cerrada'),
             ];
@@ -162,6 +168,12 @@ class ConstanciaRentaController extends Controller
             'nombre' => $emp ? trim($emp->nombres . ' ' . $emp->apellidos) : $user->name,
             'cargo'  => $emp?->cargo ?: 'Técnico de Planillas',
         ];
+    }
+
+    private function fechaCorta(Carbon $f): string
+    {
+        $m = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+        return $f->day . ' de ' . $m[$f->month] . ' de ' . $f->year;
     }
 
     private function fechaEnLetras(Carbon $f): string
