@@ -646,6 +646,11 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
     Route::put('desvinculaciones/{id}',             [DesvinculacionesController::class, 'update']);
     Route::delete('desvinculaciones/{id}',          [DesvinculacionesController::class, 'destroy']);
     Route::get('desvinculaciones/{id}/descargar',   [DesvinculacionesController::class, 'descargar']);
+    // Liquidación al retiro: solo nómina (admin RRHH y técnico de planillas)
+    Route::get('desvinculaciones/{id}/liquidacion', [DesvinculacionesController::class, 'liquidacion'])
+        ->middleware('role:rrhh_admin,tecnico_planillas');
+    Route::put('desvinculaciones/{id}/liquidacion', [DesvinculacionesController::class, 'guardarLiquidacion'])
+        ->middleware('role:rrhh_admin,tecnico_planillas');
 
     // Retractaciones de renuncia
     Route::get ('retractaciones',                    [RetractacionesController::class, 'index']);

@@ -1,0 +1,92 @@
+<?php
+
+namespace App\Services\RRHH;
+
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Propuesta de liquidación al retiro (El Salvador). RRHH revisa y puede ajustar cada monto.
+ *
+ *  - Indemnización por despido sin causa (Art. 58 CT): 30 días de salario por año de servicio,
+ *    proporcional por fracción; salario tope 4 salarios mínimos; mínimo 15 días de salario.
+ *  - Prestación por renuncia voluntaria (Ley de 2013): 15 días de salario por año, proporcional
+ *    por fracción; salario tope 2 salarios mínimos; requiere 2 años de servicio.
+ *  - Vacación proporcional (Art. 177 y 187 CT): 15 días + 30% de recargo, proporcional al tiempo
+ *    desde el último aniversario.
+ *  - Aguinaldo proporcional (Art. 196-202 CT): 15, 19 o 21 días según antigüedad, proporcional
+ *    al tiempo desde el 12 de diciembre anterior.
+ */
+class LiquidacionService
+{
+    public function __construct(private PlanillaCalculatorService $calc) {}
+
+    public function calcular(int $empleadoId, string $tipo, string $fechaEfectiva): array
+    {
+        $e = DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)
+            ->first(['id', 'fecha_ingreso', 'salario_base']);
+        abort_if(!$e, 404, 'Empleado no encontrado.');
+        abort_if(!$e->fecha_ingreso, 422, 'El empleado no tiene fecha de ingreso.');
+
+        $cfg     = $this->calc->getConfig();
+        $sm      = (float) ($cfg['salario_minimo'] ?? 408.80);
+        $salario = round((float) $e->salario_base, 2);
+        $diario  = $salario / 30;
+
+        $ingreso = Carbon::parse($e->fecha_ingreso)->startOfDay();
+        $fin     = Carbon::parse($fechaEfectiva)->startOfDay();
+        $diasServicio = (int) round($ingreso->diffInDays($fin)) + 1;
+        $anios        = $diasServicio / 365;
+
+        // ── Indemnización / prestación por renuncia ────────────────────────
+        if ($tipo === 'renuncia') {
+            $base     = min($salario, 2 * $sm);
+            $aplica   = $anios >= 2;
+            $indem    = $aplica ? round($base / 30 * 15 * $anios, 2) : 0.0;
+            $regla    = 'Prestación por renuncia voluntaria: 15 días por año (tope 2 salarios mínimos; requiere 2 años).';
+        } else {
+            $base     = min($salario, 4 * $sm);
+            $aplica   = true;
+            $indem    = round(max($base / 30 * 30 * $anios, $base / 30 * 15), 2);
+            $regla    = 'Indemnización por despido sin causa: 30 días por año (tope 4 salarios mínimos; mínimo 15 días).';
+        }
+
+        // ── Vacación proporcional ─────────────────────────────────────────
+        $aniv = $ingreso->copy()->year($fin->year);
+        if ($aniv->greaterThan($fin)) $aniv->subYear();
+        if ($aniv->lessThan($ingreso)) $aniv = $ingreso->copy();
+        $diasVac = (int) round($aniv->diffInDays($fin)) + 1;
+        $vacacion = round($diario * 15 * 1.30 * min($diasVac, 365) / 365, 2);
+
+        // ── Aguinaldo proporcional ────────────────────────────────────────
+        $corte = Carbon::create($fin->year, 12, 12);
+        if ($corte->greaterThan($fin)) $corte->subYear();
+        $desde = $corte->copy()->addDay();
+        if ($desde->lessThan($ingreso)) $desde = $ingreso->copy();
+        $diasAgui  = max(0, (int) round($desde->diffInDays($fin)) + 1);
+        $diasLey   = $anios >= 10 ? 21 : ($anios >= 3 ? 19 : 15);
+        $aguinaldo = round($diario * $diasLey * min($diasAgui, 365) / 365, 2);
+
+        return [
+            'aplica_indemnizacion' => $aplica,
+            'indemnizacion'        => $indem,
+            'vacacion'             => $vacacion,
+            'aguinaldo'            => $aguinaldo,
+            'detalle' => [
+                'salario'          => $salario,
+                'salario_minimo'   => $sm,
+                'salario_base_indemnizacion' => round($base, 2),
+                'fecha_ingreso'    => $ingreso->toDateString(),
+                'fecha_efectiva'   => $fin->toDateString(),
+                'dias_servicio'    => $diasServicio,
+                'anios_servicio'   => round($anios, 4),
+                'regla_indemnizacion' => $regla,
+                'vacacion_desde'   => $aniv->toDateString(),
+                'vacacion_dias'    => $diasVac,
+                'aguinaldo_desde'  => $desde->toDateString(),
+                'aguinaldo_dias'   => $diasAgui,
+                'aguinaldo_dias_ley' => $diasLey,
+            ],
+        ];
+    }
+}

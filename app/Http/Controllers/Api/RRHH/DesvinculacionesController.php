@@ -201,4 +201,67 @@ class DesvinculacionesController extends RRHHBaseController
             return response()->json(['success' => true, 'message' => 'Desvinculación eliminada.']);
         });
     }
+
+    /**
+     * GET /api/rrhh/desvinculaciones/{id}/liquidacion
+     * Liquidación guardada (si existe) y propuesta calculada según la ley.
+     */
+    public function liquidacion(int $id): JsonResponse
+    {
+        $d = Desvinculacion::findOrFail($id);
+        $propuesta = app(\App\Services\RRHH\LiquidacionService::class)
+            ->calcular((int) $d->empleado_id, (string) $d->tipo, $d->fecha_efectiva->toDateString());
+
+        return response()->json(['success' => true, 'data' => [
+            'guardada'  => $d->liq_registrada_en ? [
+                'aplica_indemnizacion' => (bool) $d->liq_aplica_indemnizacion,
+                'indemnizacion' => (float) $d->liq_indemnizacion,
+                'vacacion'      => (float) $d->liq_vacacion,
+                'aguinaldo'     => (float) $d->liq_aguinaldo,
+                'otros'         => (float) $d->liq_otros,
+                'total'         => (float) $d->liq_total,
+                'notas'         => $d->liq_notas,
+                'registrada_en' => $d->liq_registrada_en,
+            ] : null,
+            'propuesta' => $propuesta,
+        ]]);
+    }
+
+    /**
+     * PUT /api/rrhh/desvinculaciones/{id}/liquidacion
+     */
+    public function guardarLiquidacion(Request $request, int $id): JsonResponse
+    {
+        $v = $request->validate([
+            'aplica_indemnizacion' => 'required|boolean',
+            'indemnizacion' => 'required|numeric|min:0|max:999999',
+            'vacacion'      => 'required|numeric|min:0|max:999999',
+            'aguinaldo'     => 'required|numeric|min:0|max:999999',
+            'otros'         => 'nullable|numeric|min:0|max:999999',
+            'notas'         => 'nullable|string|max:1000',
+        ]);
+        $d = Desvinculacion::findOrFail($id);
+        $propuesta = app(\App\Services\RRHH\LiquidacionService::class)
+            ->calcular((int) $d->empleado_id, (string) $d->tipo, $d->fecha_efectiva->toDateString());
+
+        $indem = $v['aplica_indemnizacion'] ? round((float) $v['indemnizacion'], 2) : 0.0;
+        $otros = round((float) ($v['otros'] ?? 0), 2);
+        $total = round($indem + (float) $v['vacacion'] + (float) $v['aguinaldo'] + $otros, 2);
+
+        DB::connection('rrhh')->table('desvinculaciones')->where('id', $id)->update([
+            'liq_aplica_indemnizacion' => (bool) $v['aplica_indemnizacion'],
+            'liq_indemnizacion'     => $indem,
+            'liq_vacacion'          => round((float) $v['vacacion'], 2),
+            'liq_aguinaldo'         => round((float) $v['aguinaldo'], 2),
+            'liq_otros'             => $otros,
+            'liq_total'             => $total,
+            'liq_detalle'           => json_encode($propuesta['detalle'], JSON_UNESCAPED_UNICODE),
+            'liq_notas'             => $v['notas'] ?? null,
+            'liq_registrada_por_id' => Auth::id(),
+            'liq_registrada_en'     => now(),
+            'aud_usuario'           => Auth::user()->email,
+        ]);
+
+        return response()->json(['success' => true, 'data' => ['total' => $total]]);
+    }
 }

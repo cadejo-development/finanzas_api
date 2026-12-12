@@ -90,7 +90,9 @@ class PlanillaUnicaService
             ->whereIn('empleado_id', $empIds)
             ->whereBetween('fecha_efectiva', [$ini->toDateString(), $fin->toDateString()])
             ->where(fn($q) => $q->whereNull('estado')->orWhereNotIn('estado', ['rechazada', 'rechazado', 'cancelada', 'pendiente']))
-            ->pluck('fecha_efectiva', 'empleado_id');
+            ->get(\Illuminate\Support\Facades\Schema::connection('rrhh')->hasColumn('desvinculaciones', 'liq_total')
+                ? ['empleado_id', 'fecha_efectiva', 'liq_total'] : ['empleado_id', 'fecha_efectiva'])
+            ->keyBy('empleado_id');
 
         $filas = [];
         $adv   = [];
@@ -140,7 +142,10 @@ class PlanillaUnicaService
 
             // Montos
             $salario   = round((float) $l->salario, 2);
-            $adicional = round((float) $l->adicional, 2);
+            // Retiro: la liquidación registrada en la desvinculación (indemnización, vacación y aguinaldo
+            // proporcionales y otros) se reporta como pago adicional
+            $liquidacion = round((float) ($bajas[$eid]->liq_total ?? 0), 2);
+            $adicional = round((float) $l->adicional + $liquidacion, 2);
             $vacacion  = round((float) $l->vacacion, 2);
 
             // Eventos
