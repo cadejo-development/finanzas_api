@@ -545,7 +545,7 @@ Route::prefix('admin')->middleware('auth:sanctum')->group(function () {
 });
 
 // ─── RRHH (protegido con Sanctum + rol jefatura o admin o empleado o gerencia_ops o analistas) ─
-Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,rrhh_admin,empleado,gerencia_ops,rrhh_analista,rrhh_analista_jr', 'view-as'])->group(function () {
+Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,rrhh_admin,empleado,gerencia_ops,rrhh_analista,rrhh_analista_jr,tecnico_planillas', 'view-as'])->group(function () {
 
     // Catálogos + equipo a cargo
     Route::get('catalogos', [CatalogosRRHHController::class, 'index']);
@@ -693,7 +693,8 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
     Route::get('reportes/horas-quincena',     [ReportesRRHHController::class, 'horasQuincena']);
     Route::get('reportes/asistencias',        [ReportesRRHHController::class, 'asistencia']);
     Route::get('reportes/unidades',           [ReportesRRHHController::class, 'unidades']);
-    Route::get('reportes/maestro-empleados',  [ReportesRRHHController::class, 'maestroEmpleados']);
+    Route::get('reportes/maestro-empleados',  [ReportesRRHHController::class, 'maestroEmpleados'])
+        ->middleware('role:rrhh_admin,tecnico_planillas,rrhh_analista,rrhh_analista_jr');
 
     // Horarios semanales
     Route::get('horarios/mi-horario',             [HorariosController::class, 'miHorario']);
@@ -852,6 +853,19 @@ Route::prefix('rrhh/planillas')->middleware(['auth:sanctum', 'role:rrhh_admin'])
 });
 
 // ─── RRHH Planillas SP — Servicios Profesionales (solo rrhh_admin) ───────────
+// Centro de Reportes (salarios, honorarios, propinas)
+//   Nómina (montos): solo administrador de RRHH y técnico de planillas.
+//   Personal (altas, bajas, activos, cumpleaños, aniversarios): además analistas de RRHH.
+Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas'])->group(function () {
+    Route::get('centro/resumen',      [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'resumen']);
+    Route::get('consolidada',         [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'consolidada']);
+    Route::get('costo-patronal',      [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'costoPatronal']);
+    Route::get('descuentos-acreedor', [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'descuentosAcreedor']);
+});
+Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,rrhh_analista,rrhh_analista_jr'])->group(function () {
+    Route::get('personal',            [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'personal']);
+});
+
 Route::prefix('rrhh/planillas-sp')->middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
     Route::get('',                                  [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'index']);
     Route::post('',                                 [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'store']);

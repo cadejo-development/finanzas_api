@@ -148,6 +148,11 @@ abstract class RRHHBaseController extends Controller
             return $this->getTodosEmpleadosIds();
         }
 
+        // Técnico de planillas: visibilidad total (reportes de asistencia y horas)
+        if ($this->getEffectiveUser()->hasRole('tecnico_planillas', self::RRHH_SYSTEM_ID)) {
+            return $this->getTodosEmpleadosIds();
+        }
+
         // Gerencia de Operaciones: ve TODOS los empleados de los departamentos
         // descendientes (restaurantes + sus sub-áreas), no solo los jefes directos.
         if ($this->esGerenciaOps()) {
