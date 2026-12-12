@@ -103,9 +103,14 @@ class PlanillaUnicaService
                 default                                     => ['01', ''],
             };
             $numDoc = $tipoDoc === '01' ? preg_replace('/\D/', '', $numDoc) : strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $numDoc));
+            if ($tipoDoc === '01' && $numDoc !== '' && strlen($numDoc) !== 9) {
+                $adv[] = "{$cod}: DUI con " . strlen($numDoc) . " dígitos (debe tener 9); revisar en el expediente.";
+                if (strlen($numDoc) === 8) $numDoc = '0' . $numDoc;
+            }
             if ($numDoc === '') $adv[] = "{$cod}: sin DUI ni otro documento en el expediente.";
 
             $isss = preg_replace('/\D/', '', (string) ($d->get('isss')?->numero ?? ''));
+            if ($isss !== '' && strlen($isss) !== 9) $adv[] = "{$cod}: afiliación ISSS con " . strlen($isss) . " dígitos (debe tener 9); revisar en el expediente.";
             if ($isss === '' && !$e->es_pensionado) $adv[] = "{$cod}: sin número de afiliación ISSS en el expediente.";
 
             // Institución previsional
@@ -132,8 +137,9 @@ class PlanillaUnicaService
 
             // Eventos
             $diasIsss     = (int) abs($m->where('tipo', 'incapacidad_isss')->sum('dias'));
-            $incapacidad  = $m->whereIn('tipo', ['incapacidad_isss', 'incapacidad_privada'])->isNotEmpty();
-            $licencia     = $m->where('tipo', 'permiso_sin_goce')->isNotEmpty();
+            // Solo cuenta si redujo días: las incapacidades ISSS de hasta 3 días las paga Cadejo completas
+            $incapacidad  = abs($m->whereIn('tipo', ['incapacidad_isss', 'incapacidad_privada'])->sum('dias')) > 0;
+            $licencia     = abs($m->where('tipo', 'permiso_sin_goce')->sum('dias')) > 0;
             $diasVac      = (int) abs($m->where('tipo', 'vacacion')->sum('dias'));
             if ($vacacion > 0 && $diasVac === 0) $diasVac = 15;
             $ingreso      = $e->fecha_ingreso && Carbon::parse($e->fecha_ingreso)->between($ini, $fin);
