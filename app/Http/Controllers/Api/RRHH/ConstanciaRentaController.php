@@ -48,7 +48,7 @@ class ConstanciaRentaController extends Controller
             'nitEmpresa' => self::NIT_EMPRESA,
             'direccion'  => self::DIRECCION,
             'firmante'   => $this->firmante(),
-            'fechaTexto' => 'San Salvador, ' . $this->fechaCorta($fecha),
+            'fechaTexto' => 'San Salvador, ' . $this->fechaEnLetras($fecha) . '.',
             'logoB64'    => $logoB64,
         ])->setPaper('letter');
 
