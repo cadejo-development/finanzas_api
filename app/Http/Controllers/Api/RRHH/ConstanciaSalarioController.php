@@ -33,7 +33,9 @@ class ConstanciaSalarioController extends Controller
         $v = $request->validate([
             'empleado_id' => 'required|integer',
             'dirigido_a'  => 'nullable|string|max:120',
+            'ocultar_salario' => 'nullable|boolean',
         ]);
+        $oculto = (bool) ($v['ocultar_salario'] ?? false);
 
         $e = DB::connection('pgsql')->table('empleados as e')
             ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
@@ -98,6 +100,8 @@ class ConstanciaSalarioController extends Controller
             'vence'       => $emitida->copy()->addDays(self::VIGENCIA_DIAS)->endOfDay()->toIso8601String(),
             'emitida_por' => $request->user()?->id,
             'dirigido_a'  => trim($v['dirigido_a'] ?? '') ?: 'A QUIEN INTERESE',
+            // Constancia laboral sin salario: no se guardan ni se muestran montos
+            'ocultar_salario' => $oculto,
             'empleado'    => [
                 'id'            => $e->id,
                 'codigo'        => $e->codigo,
@@ -121,6 +125,8 @@ class ConstanciaSalarioController extends Controller
             ],
             'firmante' => $this->firmante(),
         ];
+
+        if ($oculto) $datos['montos'] = null;
 
         Storage::disk('s3')->put("constancias/{$token}.json", json_encode($datos, JSON_UNESCAPED_UNICODE), 'private');
 
@@ -181,7 +187,8 @@ class ConstanciaSalarioController extends Controller
                 'fecha_ingreso' => $d['empleado']['fecha_ingreso'],
                 'modalidad'     => $d['empleado']['modalidad'],
             ],
-            'montos'   => [
+            'ocultar_salario' => (bool) ($d['ocultar_salario'] ?? false),
+            'montos'   => empty($d['montos']) ? null : [
                 'ingresos'    => $d['montos']['ingresos'],
                 'deducciones' => $d['montos']['deducciones'],
                 'liquido'     => $d['montos']['liquido'],

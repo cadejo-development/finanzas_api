@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 @php
-  $m   = $d['montos'];
+  $m   = $d['montos'] ?? null;
+  $sinSalario = !empty($d['ocultar_salario']) || empty($m);
   $emp = $d['empleado'];
   $f   = $d['firmante'];
   $fmt = fn($v) => '$' . number_format((float) $v, 2);
@@ -91,7 +92,7 @@ td { vertical-align: top; }
 </table>
 
 <div class="cuerpo">
-  <div class="titulo">CONSTANCIA DE SALARIO</div>
+  <div class="titulo">{{ $sinSalario ? 'CONSTANCIA LABORAL' : 'CONSTANCIA DE SALARIO' }}</div>
   <div class="titulo-linea"></div>
 
   <div class="dirigido">{{ mb_strtoupper($d['dirigido_a'], 'UTF-8') }}</div>
@@ -100,11 +101,12 @@ td { vertical-align: top; }
     Por medio de la presente hacemos constar que <b>{{ $emp['nombre'] }}</b> labora de forma
     <b>{{ $emp['modalidad'] }}</b>@if($emp['cargo']) como <b>{{ $emp['cargo'] }}</b>@endif
     para <b>CADEJO BREWING COMPANY, S.A. DE C.V.</b>, desde el
-    <b>{{ $emp['fecha_ingreso'] ? \Carbon\Carbon::parse($emp['fecha_ingreso'])->format('d/m/Y') : '—' }}</b>,
+    <b>{{ $emp['fecha_ingreso'] ? \Carbon\Carbon::parse($emp['fecha_ingreso'])->format('d/m/Y') : '—' }}</b>@if($sinSalario).@else,
     devengando un ingreso mensual de <b>{{ $fmt($m['ingresos']) }}</b> dólares de los Estados Unidos de América,
-    según el detalle siguiente:
+    según el detalle siguiente:@endif
   </div>
 
+  @unless($sinSalario)
   <table class="detalle">
     <tr class="sec"><td colspan="2">Ingresos mensuales</td></tr>
     <tr><td>Salario</td><td class="r">{{ $fmt($m['salario']) }}</td></tr>
@@ -127,6 +129,7 @@ td { vertical-align: top; }
 
     <tr class="liq"><td>SALARIO LÍQUIDO A RECIBIR</td><td class="r">{{ $fmt($m['liquido']) }}</td></tr>
   </table>
+  @endunless
 
   <div class="cierre">
     Y para los usos que el interesado estime convenientes, se extiende la presente constancia en San Salvador,
