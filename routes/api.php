@@ -880,6 +880,12 @@ Route::prefix('rrhh/constancias')->middleware(['auth:sanctum', 'role:rrhh_admin,
 Route::get('public/constancias/{token}', [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'verificar']);
 Route::get('rrhh/propinas-proporcion', [\App\Http\Controllers\Api\RRHH\PropinaProporcionController::class, 'index'])
     ->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas']);
+Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas'])->group(function () {
+    Route::get('planillas/{id}/partida',     [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'show']);
+    Route::get('planillas/{id}/partida/csv', [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'csv']);
+    Route::get('contabilidad/config',        [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'config']);
+    Route::put('contabilidad/config',        [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'guardar']);
+});
 Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,rrhh_analista,rrhh_analista_jr'])->group(function () {
     Route::get('personal',            [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'personal']);
 });
