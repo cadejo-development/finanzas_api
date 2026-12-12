@@ -67,10 +67,6 @@ td { vertical-align: top; }
   </table>
 
   <table class="det">
-    @if($linea)
-    <tr class="sec"><td colspan="2">Salario de la última quincena @if($planilla)(Q{{ $planilla->quincena }} {{ str_pad($planilla->mes, 2, '0', STR_PAD_LEFT) }}/{{ $planilla->anio }})@endif</td></tr>
-    <tr><td>Salario y demás ingresos de la quincena</td><td class="r">{{ $fmt($salarioFinal) }}</td></tr>
-    @endif
     <tr class="sec"><td colspan="2">Liquidación</td></tr>
     @if($liq['indemnizacion'] > 0)
     <tr><td>{{ $esRenuncia ? 'Prestación económica por renuncia voluntaria' : 'Indemnización' }}</td><td class="r">{{ $fmt($liq['indemnizacion']) }}</td></tr>
@@ -80,21 +76,20 @@ td { vertical-align: top; }
     @if($liq['otros'] > 0)
     <tr><td>Otros</td><td class="r">{{ $fmt($liq['otros']) }}</td></tr>
     @endif
-    @if($linea)
-    <tr class="sec"><td colspan="2">Descuentos de ley y otros</td></tr>
-    <tr class="menos"><td>(−) ISSS, AFP, renta y descuentos de la quincena</td><td class="r">{{ $fmt($descuentos) }}</td></tr>
-    @endif
     <tr class="tot"><td>TOTAL A RECIBIR (CHEQUE)</td><td class="r">{{ $fmt($totalCheque) }}</td></tr>
   </table>
   <div class="letras">{{ $totalLetras }}</div>
+  @if($planilla)
+  <div class="letras">El salario de la quincena Q{{ $planilla->quincena }} {{ str_pad($planilla->mes, 2, '0', STR_PAD_LEFT) }}/{{ $planilla->anio }} se paga por depósito bancario y no forma parte de este cheque.</div>
+  @endif
 
   <div class="texto">
     Yo, <b>{{ $nombre }}</b>, con Documento Único de Identidad número <b>{{ $dui ?: '__________' }}</b>, hago constar que he recibido
     de <b>CADEJO BREWING COMPANY, S.A. DE C.V.</b> la cantidad de <b>{{ $fmt($totalCheque) }}</b> ({{ $totalLetras }}), mediante cheque,
-    en concepto de pago total de salario, prestaciones y demás derechos laborales derivados de la terminación de mi relación laboral
+    en concepto de liquidación de prestaciones laborales derivadas de la terminación de mi relación laboral
     por {{ $esRenuncia ? 'renuncia voluntaria' : 'despido' }} con fecha {{ $fecha($d->fecha_efectiva) }}. Con dicho pago me doy por
-    completamente pagado(a) y otorgo a la sociedad el más amplio y total finiquito, declarando que no tengo reclamo alguno pendiente
-    por salarios, horas extras, vacaciones, aguinaldo, indemnización ni ningún otro concepto.
+    completamente pagado(a), junto con el salario depositado en mi cuenta, y otorgo a la sociedad el más amplio y total finiquito,
+    declarando que no tengo reclamo alguno pendiente por salarios, horas extras, vacaciones, aguinaldo, indemnización ni ningún otro concepto.
   </div>
 
   <table class="cheque"><tr>

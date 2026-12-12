@@ -388,14 +388,18 @@ class PlanillasController extends RRHHBaseController
             ->get()
             ->keyBy('empleado_id');
 
-        // Retiros con liquidación en esta planilla: se pagan con cheque (finiquito), no por banco
+        // Retiros con liquidación en esta planilla: la liquidación se paga con cheque (finiquito);
+        // el salario de la quincena sí se deposita
         $conCheque = DB::connection('rrhh')->table('planilla_movimientos')
             ->where('planilla_id', $planilla->id)->where('tipo', 'otro_ingreso')
             ->where('concepto', self::CONCEPTO_LIQUIDACION)->where('estado', 'activo')
-            ->pluck('empleado_id')->map(fn($i) => (int) $i)->flip()->all();
+            ->groupBy('empleado_id')->selectRaw('empleado_id, SUM(monto) AS monto')
+            ->pluck('monto', 'empleado_id')->mapWithKeys(fn($m, $i) => [(int) $i => round((float) $m, 2)])->all();
 
         $filas = $planilla->lineas->map(function ($l) use ($empleados, $cuentasMap, $afpMap, $conCheque) {
-            $esCheque = isset($conCheque[(int) $l->empleado_id]);
+            $montoCheque  = (float) ($conCheque[(int) $l->empleado_id] ?? 0);
+            $esCheque     = $montoCheque > 0;
+            $montoDeposito = round((float) $l->salario_neto - $montoCheque, 2);
             $emp    = $empleados[$l->empleado_id] ?? null;
             $cuenta = $cuentasMap[$l->empleado_id] ?? null;
             $afpDoc = $afpMap[$l->empleado_id] ?? null;
@@ -423,8 +427,9 @@ class PlanillasController extends RRHHBaseController
             // Observaciones — alertas de datos faltantes o inconsistencias
             $obs = [];
             if ($esCheque) {
-                $obs[] = 'Retiro: pago con cheque y finiquito (no se deposita)';
-            } elseif (!$cuenta) {
+                $obs[] = 'Retiro: liquidación $' . number_format($montoCheque, 2) . ' con cheque y finiquito; se deposita solo el salario';
+            }
+            if (!$cuenta) {
                 $obs[] = 'Sin cuenta BAC configurada';
             }
             if (!$afpDoc || $afpEntidad === '') {
@@ -474,9 +479,11 @@ class PlanillasController extends RRHHBaseController
                 'insaforp'                  => (float) $l->insaforp_patronal,
                 'total_patronal'            => (float) $l->total_patronal,
                 'otros_ingresos'            => (float) ($l->otros_ingresos ?? 0),
-                'forma_pago'                => $esCheque ? 'Cheque' : 'Transferencia',
-                'cuenta_banco'              => $esCheque ? '' : ($cuenta?->banco ?? ''),
-                'numero_cuenta'             => $esCheque ? '' : ($cuenta?->numero_cuenta ?? ''),
+                'forma_pago'                => $esCheque ? 'Transferencia + cheque' : 'Transferencia',
+                'monto_deposito'            => $montoDeposito,
+                'monto_cheque'              => $montoCheque,
+                'cuenta_banco'              => $cuenta?->banco ?? '',
+                'numero_cuenta'             => $cuenta?->numero_cuenta ?? '',
                 'observaciones'             => implode(' | ', $obs),
             ];
         })->sortBy(fn($f) => strtolower($f['apellidos'] ?? ''))->values();

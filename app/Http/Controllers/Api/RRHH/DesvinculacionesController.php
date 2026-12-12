@@ -264,7 +264,8 @@ class DesvinculacionesController extends RRHHBaseController
         ];
         $salarioFinal = $linea ? round((float) $linea->salario_neto - (float) ($linea->otros_ingresos ?? 0) + (float) $linea->total_descuentos_empleado, 2) : 0.0;
         $descuentos   = $linea ? round((float) $linea->total_descuentos_empleado, 2) : 0.0;
-        $totalCheque  = $linea ? round((float) $linea->salario_neto, 2) : $liq['total'];
+        // El cheque es solo la liquidación; el salario de la quincena se deposita
+        $totalCheque  = round($liq['total'], 2);
 
         $logoB64 = null;
         try {
