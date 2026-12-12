@@ -476,20 +476,22 @@ abstract class RRHHBaseController extends Controller
 
         if (! $row) return null;
 
-        // Si el propio empleado es el jefe → subir al departamento padre
-        if ((int) $row->jefe_empleado_id === $empleadoId) {
-            if (! $row->parent_id) return null;
-
-            $padre = DB::connection('pgsql')
-                ->table('departamentos')
-                ->where('id', $row->parent_id)
-                ->where('activo', true)
-                ->value('jefe_empleado_id');
-
-            return $padre ? (int) $padre : null;
+        // Si el departamento no tiene jefe, o el propio empleado es el jefe, se sube
+        // por la jerarquía hasta encontrar el jefe de una unidad superior.
+        $jefe = $row->jefe_empleado_id ? (int) $row->jefe_empleado_id : null;
+        $parentId = $row->parent_id;
+        $vistos = [(int) $row->dept_id => true];
+        while ((! $jefe || $jefe === $empleadoId) && $parentId && empty($vistos[(int) $parentId])) {
+            $vistos[(int) $parentId] = true;
+            $padre = DB::connection('pgsql')->table('departamentos')
+                ->where('id', $parentId)->where('activo', true)
+                ->first(['jefe_empleado_id', 'parent_id']);
+            if (! $padre) break;
+            $jefe = $padre->jefe_empleado_id ? (int) $padre->jefe_empleado_id : null;
+            $parentId = $padre->parent_id;
         }
 
-        return (int) $row->jefe_empleado_id;
+        return ($jefe && $jefe !== $empleadoId) ? $jefe : null;
     }
 
     /**
