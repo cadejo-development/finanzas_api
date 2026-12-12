@@ -50,7 +50,8 @@ class PlanillaUnicaService
             ->selectRaw('empleado_id,
                 SUM(salario_proporcional)                       AS salario,
                 SUM(COALESCE(monto_horas_extras,0) + COALESCE(monto_nocturnidades,0) + COALESCE(salario_asueto,0)
-                    + COALESCE(comisiones,0) + COALESCE(bonificaciones,0)) AS adicional,
+                    + COALESCE(comisiones,0) + COALESCE(bonificaciones,0)
+                    + COALESCE(otros_ingresos,0)) AS adicional, -- incluye liquidación de retiros (indemnización, vac. y aguinaldo proporcionales)
                 SUM(COALESCE(vacaciones,0))                     AS vacacion,
                 SUM(dias_laborados)                             AS dias,
                 MAX(salario_base)                               AS salario_base,
