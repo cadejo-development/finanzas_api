@@ -196,35 +196,9 @@ abstract class RRHHBaseController extends Controller
                 ->map(fn($id) => (int) $id)
                 ->toArray();
 
-            // ── Jefes de las unidades INMEDIATAMENTE inferiores ──────────────
-            // Cada jefe gestiona a su gente directa y a los jefes de sus unidades hijas,
-            // no a los de niveles más abajo (esos le reportan a su propio jefe).
-            // Si una unidad hija no tiene jefe activo, su gente y sus hijas suben a este jefe.
-            $childJefeIds = [];
-            $pend = $deptIds;
-            $vistos = array_fill_keys($deptIds, true);
-            while ($pend) {
-                $hijos = DB::connection('pgsql')->table('departamentos as d')
-                    ->leftJoin('empleados as e', function ($j) { $j->on('e.id', '=', 'd.jefe_empleado_id')->where('e.activo', true); })
-                    ->whereIn('d.parent_id', $pend)->where('d.activo', true)
-                    ->get(['d.id', 'e.id as jefe_id']);
-                $pend = [];
-                foreach ($hijos as $h) {
-                    if (isset($vistos[$h->id])) continue;
-                    $vistos[$h->id] = true;
-                    if ($h->jefe_id && (int) $h->jefe_id !== (int) $jefeEmpleadoId) {
-                        $childJefeIds[] = (int) $h->jefe_id;
-                    } else {
-                        // Unidad sin jefe: su gente reporta a este jefe y se sigue bajando
-                        $directIds = array_merge($directIds, DB::connection('pgsql')->table('empleados')
-                            ->where('departamento_id', $h->id)->where('activo', true)
-                            ->where('id', '!=', $jefeEmpleadoId)->pluck('id')->map(fn($id) => (int) $id)->all());
-                        $pend[] = $h->id;
-                    }
-                }
-            }
-
-            return array_values(array_unique(array_merge($directIds, $childJefeIds)));
+            // VER: toda el área (gente de todas las unidades de abajo y sus jefes).
+            // Para APROBAR se usa getLineaDirectaIds().
+            return array_values(array_unique(array_merge($directIds, $this->getSubordinadosGerenciaOps())));
         }
 
         // ── 2. Sin departamentos: buscar sucursales asignadas en empleado_jefaturas ──
@@ -276,6 +250,69 @@ abstract class RRHHBaseController extends Controller
         }
 
         return [];
+    }
+
+    /**
+     * LÍNEA DIRECTA (para aprobar y resolver): la gente de las unidades donde es jefe
+     * y los jefes de sus unidades inmediatas. Si una unidad hija no tiene jefe activo,
+     * su gente sube a este jefe. RRHH admin/analistas resuelven todo.
+     */
+    protected function getLineaDirectaIds(): array
+    {
+        if ($this->esAdminRrhh() || $this->esAnalistaRrhh()) return $this->getTodosEmpleadosIds();
+        if ($this->esEmpleado()) return [];
+
+        $jefeEmpleadoId = DB::connection('pgsql')->table('empleados')
+            ->where('user_id', $this->getEffectiveUser()->id)->value('id');
+        if (!$jefeEmpleadoId) return [];
+
+        $deptIds = DB::connection('pgsql')->table('departamentos')
+            ->where('jefe_empleado_id', $jefeEmpleadoId)->where('activo', true)->pluck('id')->all();
+        // Jefaturas por sucursal (sin departamento): su gente es su línea directa
+        if (empty($deptIds)) return $this->esGerenciaOps() ? [] : $this->getSubordinadosIds();
+
+        $directIds = DB::connection('pgsql')->table('empleados')
+            ->whereIn('departamento_id', $deptIds)->where('activo', true)
+            ->where('id', '!=', $jefeEmpleadoId)->pluck('id')->map(fn($id) => (int) $id)->all();
+            // ── Jefes de las unidades INMEDIATAMENTE inferiores ──────────────
+            // Cada jefe gestiona a su gente directa y a los jefes de sus unidades hijas,
+            // no a los de niveles más abajo (esos le reportan a su propio jefe).
+            // Si una unidad hija no tiene jefe activo, su gente y sus hijas suben a este jefe.
+            $childJefeIds = [];
+            $pend = $deptIds;
+            $vistos = array_fill_keys($deptIds, true);
+            while ($pend) {
+                $hijos = DB::connection('pgsql')->table('departamentos as d')
+                    ->leftJoin('empleados as e', function ($j) { $j->on('e.id', '=', 'd.jefe_empleado_id')->where('e.activo', true); })
+                    ->whereIn('d.parent_id', $pend)->where('d.activo', true)
+                    ->get(['d.id', 'e.id as jefe_id']);
+                $pend = [];
+                foreach ($hijos as $h) {
+                    if (isset($vistos[$h->id])) continue;
+                    $vistos[$h->id] = true;
+                    if ($h->jefe_id && (int) $h->jefe_id !== (int) $jefeEmpleadoId) {
+                        $childJefeIds[] = (int) $h->jefe_id;
+                    } else {
+                        // Unidad sin jefe: su gente reporta a este jefe y se sigue bajando
+                        $directIds = array_merge($directIds, DB::connection('pgsql')->table('empleados')
+                            ->where('departamento_id', $h->id)->where('activo', true)
+                            ->where('id', '!=', $jefeEmpleadoId)->pluck('id')->map(fn($id) => (int) $id)->all());
+                        $pend[] = $h->id;
+                    }
+                }
+            }
+
+        return array_values(array_unique(array_merge($directIds, $childJefeIds)));
+    }
+
+    /** ¿El usuario puede aprobar/rechazar la solicitud de este empleado? */
+    protected function puedeResolver(int $empleadoId, ?int $aprobadorId = null): bool
+    {
+        if ($this->esAdminRrhh() || $this->esAnalistaRrhh()) return true;
+        $propio = null;
+        try { $propio = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
+        if ($propio && $aprobadorId && (int) $aprobadorId === (int) $propio) return true;
+        return in_array($empleadoId, $this->getLineaDirectaIds(), true);
     }
 
     /**

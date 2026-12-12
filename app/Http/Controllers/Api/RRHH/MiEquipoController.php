@@ -20,6 +20,8 @@ class MiEquipoController extends RRHHBaseController
         $propioId = null;
         try { $propioId = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
         $ids = array_values(array_diff($ids, [$propioId]));
+        // Toda el área se ve; solo la línea directa se resuelve
+        $linea = array_flip($this->getLineaDirectaIds());
 
         $hoy = now()->startOfDay();
         $h   = $hoy->toDateString();
@@ -47,7 +49,7 @@ class MiEquipoController extends RRHHBaseController
         $saldos = $rr->table('saldos_vacaciones')->whereIn('empleado_id', $ids ?: [0])
             ->orderByDesc('anio')->get(['empleado_id', 'dias_disponibles', 'dias_usados'])->unique('empleado_id')->keyBy('empleado_id');
 
-        $equipo = collect($ids)->map(function ($id) use ($emps, $vacHoy, $incHoy, $perHoy, $ausHoy, $saldos, $hoy) {
+        $equipo = collect($ids)->map(function ($id) use ($emps, $vacHoy, $incHoy, $perHoy, $ausHoy, $saldos, $hoy, $linea) {
             $e = $emps[$id];
             [$estado, $hasta] = match (true) {
                 isset($incHoy[$id]) => ['Incapacidad', $incHoy[$id]],
@@ -66,15 +68,16 @@ class MiEquipoController extends RRHHBaseController
             return [
                 'id' => $id, 'codigo' => $e->codigo, 'nombre' => trim($e->nombres . ' ' . $e->apellidos),
                 'cargo' => $e->cargo, 'sucursal' => $e->sucursal, 'fecha_ingreso' => $e->fecha_ingreso,
-                'estado_hoy' => $estado, 'hasta' => $hasta,
+                'estado_hoy' => $estado, 'hasta' => $hasta, 'directo' => isset($linea[$id]),
                 'proximo_derecho_vacacion' => $aniv?->toDateString(), 'anios_que_cumple' => $anios,
                 'saldo_vacaciones' => isset($saldos[$id]) ? (float) $saldos[$id]->dias_disponibles : null,
             ];
         })->sortBy('nombre')->values();
 
         // Por aprobar
-        $scope = function ($q) use ($ids, $propioId) {
-            $q->whereIn('empleado_id', $ids ?: [0]);
+        $lineaIds = array_keys($linea);
+        $scope = function ($q) use ($lineaIds, $propioId) {
+            $q->whereIn('empleado_id', $lineaIds ?: [0]);
             if ($propioId) $q->orWhere('jefe_id', $propioId);
         };
         $permisos = $rr->table('permisos as p')->leftJoin('tipos_permiso as t', 't.id', '=', 'p.tipo_permiso_id')
@@ -106,6 +109,7 @@ class MiEquipoController extends RRHHBaseController
         return response()->json(['success' => true, 'data' => [
             'resumen' => [
                 'personal'    => count($ids),
+                'linea_directa' => $equipo->where('directo', true)->count(),
                 'disponibles' => $equipo->where('estado_hoy', 'Disponible')->count(),
                 'fuera_hoy'   => $equipo->where('estado_hoy', '!=', 'Disponible')->count(),
                 'por_aprobar' => $permisos->count() + $vacPend->count(),

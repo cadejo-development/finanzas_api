@@ -31,16 +31,18 @@ class DashboardRRHHController extends RRHHBaseController
         $totalEmpleados = count($subordinadosIds);
 
         // Permisos pendientes (incluyendo los donde es aprobador designado)
-        $permisosPendientes = Permiso::where(function ($q) use ($subordinadosIds, $propioId) {
-                $q->whereIn('empleado_id', $subordinadosIds);
+        // Por aprobar: solo su línea directa
+        $lineaIds = $this->getLineaDirectaIds();
+        $permisosPendientes = Permiso::where(function ($q) use ($lineaIds, $propioId) {
+                $q->whereIn('empleado_id', $lineaIds);
                 if ($propioId) $q->orWhere('jefe_id', $propioId);
             })
             ->where('estado', 'pendiente')
             ->count();
 
         // Vacaciones pendientes (incluyendo los donde es aprobador designado)
-        $vacacionesPendientes = Vacacion::where(function ($q) use ($subordinadosIds, $propioId) {
-                $q->whereIn('empleado_id', $subordinadosIds);
+        $vacacionesPendientes = Vacacion::where(function ($q) use ($lineaIds, $propioId) {
+                $q->whereIn('empleado_id', $lineaIds);
                 if ($propioId) $q->orWhere('jefe_id', $propioId);
             })
             ->where('estado', 'pendiente')
@@ -584,9 +586,10 @@ class DashboardRRHHController extends RRHHBaseController
          * Excepción: gerencia_ops y admin tienen a todos los empleados como subordinados,
          * así que para ellos solo usamos jefe_id para evitar saturación.
          */
+        // Solo su línea directa: los gerentes ven toda el área pero no resuelven lo de niveles inferiores
         $subordinadosIds = [];
-        if (!$this->esGerenciaOps() && !$this->esAdminRrhh() && !$this->esAnalistaRrhh()) {
-            $subordinadosIds = $this->getSubordinadosIds();
+        if (!$this->esAdminRrhh() && !$this->esAnalistaRrhh()) {
+            $subordinadosIds = $this->getLineaDirectaIds();
         }
 
         $scope = function ($q) use ($propioId, $subordinadosIds) {
