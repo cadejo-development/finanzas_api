@@ -873,6 +873,7 @@ Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tec
 
 // Constancias de salario con QR (emisión: nómina; verificación pública por token)
 Route::prefix('rrhh/constancias')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas'])->group(function () {
+    Route::get('renta',         [\App\Http\Controllers\Api\RRHH\ConstanciaRentaController::class, 'pdf']);
     Route::post('',             [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'emitir']);
     Route::post('{token}/pdf',  [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'pdf']);
 });
