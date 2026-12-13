@@ -263,6 +263,19 @@ class DepartamentosController extends Controller
     public function asignarEmpleado(int $id, int $empId): JsonResponse
     {
         return $this->captureAndRespond(request(), function () use ($id, $empId) {
+            // El organigrama se arma con las plazas: si ocupa una plaza de otro departamento, se corrige en Puestos y Plazas
+            $plaza = DB::connection('pgsql')->table('empleados as e')
+                ->join('plazas as p', 'p.id', '=', 'e.plaza_id')
+                ->leftJoin('departamentos as d', 'd.id', '=', 'p.departamento_id')
+                ->where('e.id', $empId)->whereNotNull('p.codigo')->where('p.codigo', '!=', '')
+                ->first(['p.codigo', 'p.departamento_id', 'd.nombre as dpto']);
+            if ($plaza && $plaza->departamento_id && (int) $plaza->departamento_id !== $id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Ocupa la plaza {$plaza->codigo} de «{$plaza->dpto}». El departamento sale de la plaza: cámbiala en Puestos y Plazas.",
+                ], 422);
+            }
+
             DB::connection('pgsql')->table('empleados')->where('id', $empId)->update([
                 'departamento_id' => $id,
                 'updated_at'      => now(),

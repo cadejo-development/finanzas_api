@@ -151,7 +151,7 @@ class PlazasController extends Controller
                     $prob[] = ['k' => 'puesto_distinto', 't' => "Plaza de «{$e->plaza_cargo}» y su puesto es «{$e->cargo}»"];
                 }
                 if ($e->plaza_dpto_id && $e->dpto_id && (int) $e->plaza_dpto_id !== (int) $e->dpto_id) {
-                    $prob[] = ['k' => 'depto_distinto', 't' => "Plaza en «{$e->plaza_departamento}» y está en «{$e->departamento}»"];
+                    $prob[] = ['k' => 'depto_distinto', 't' => "Plaza en «{$e->plaza_departamento}» y está en «{$e->departamento}» (corrige la plaza o reasígnala; el departamento sigue a la plaza)"];
                 }
                 if ($contratoTipo === 'temporal' && $tipoPlaza !== 'temporal') {
                     $prob[] = ['k' => 'temporal_en_fija', 't' => 'Contrato temporal en plaza permanente'];
@@ -230,6 +230,20 @@ class PlazasController extends Controller
         ]);
     }
 
+    /**
+     * El organigrama se arma con las plazas: el departamento (y su sucursal) del
+     * empleado es el de la plaza que ocupa.
+     */
+    public static function sincronizarDepartamento(int $empleadoId, ?int $departamentoId): void
+    {
+        if (!$departamentoId) return;
+        $suc = DB::connection('pgsql')->table('departamentos')->where('id', $departamentoId)->value('sucursal_id');
+        $upd = ['departamento_id' => $departamentoId, 'updated_at' => now()];
+        if ($suc) $upd['sucursal_id'] = $suc;
+        DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->update($upd);
+        try { DB::connection('rrhh')->table('empleados')->where('id', $empleadoId)->update($upd); } catch (\Throwable) {}
+    }
+
     public function vacantesParaAsignar(Request $request)
     {
         $cargoId = $request->query('cargo_id');
@@ -297,6 +311,9 @@ class PlazasController extends Controller
 
             DB::connection('pgsql')->table('plazas')->where('id', $id)
                 ->update(['estado' => 'ocupada', 'updated_at' => now()]);
+
+            // Organigrama: pasa al departamento de la plaza
+            self::sincronizarDepartamento((int) $data['empleado_id'], $plaza->departamento_id ? (int) $plaza->departamento_id : null);
 
             $hist = app(\App\Services\RRHH\PlazaHistorialService::class);
             $hoy  = now();
@@ -464,8 +481,17 @@ class PlazasController extends Controller
             }
             if (!$esTemp) $data['fecha_fin'] = null;
 
+            $dptoAntes = $plaza->departamento_id;
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';
             $plaza->update($data);
+
+            // Si la plaza cambió de departamento, su ocupante se mueve con ella
+            if ((int) $dptoAntes !== (int) $plaza->departamento_id && $plaza->departamento_id) {
+                $ocup = DB::connection('pgsql')->table('empleados')
+                    ->where('plaza_id', $plaza->id)->where('activo', true)->pluck('id');
+                foreach ($ocup as $eid) self::sincronizarDepartamento((int) $eid, (int) $plaza->departamento_id);
+            }
+
             $plaza->load(['cargo:id,nombre,codigo', 'departamento:id,nombre']);
 
             return response()->json($plaza);
