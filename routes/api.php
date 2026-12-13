@@ -1047,6 +1047,7 @@ Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh
 
     // ── Catálogo de plazas ────────────────────────────────────────────────────
     Route::get('plazas/stats',                    [\App\Http\Controllers\Api\RRHH\PlazasController::class, 'stats']);
+    Route::get('plazas/auditoria',                [\App\Http\Controllers\Api\RRHH\PlazasController::class, 'auditoria']);
     Route::get('plazas/exceso',                   [\App\Http\Controllers\Api\RRHH\PlazasController::class, 'exceso']);
     Route::get('plazas/vacantes-para-asignar',    [\App\Http\Controllers\Api\RRHH\PlazasController::class, 'vacantesParaAsignar']);
     Route::get('plazas/disponibles-sucursal',     [\App\Http\Controllers\Api\RRHH\PlazasController::class, 'disponiblesSucursal']);

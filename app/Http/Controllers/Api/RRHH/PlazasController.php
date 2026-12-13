@@ -89,6 +89,126 @@ class PlazasController extends Controller
         return response()->json($empleados);
     }
 
+    /**
+     * GET /rrhh/admin/plazas/auditoria  (solo lectura)
+     * Compara a cada empleado activo con su plaza: que exista, que sea del mismo
+     * puesto y departamento, y que el tipo (permanente / temporal) corresponda a su contrato.
+     */
+    public function auditoria()
+    {
+        $hoy = now()->toDateString();
+
+        $emps = DB::connection('pgsql')->select("
+            SELECT e.id, e.codigo, e.nombres, e.apellidos, e.fecha_ingreso,
+                   c.nombre AS cargo, d.id AS dpto_id, d.nombre AS departamento, s.nombre AS sucursal,
+                   p.id AS plaza_id, p.codigo AS plaza_codigo, p.activo AS plaza_activa,
+                   p.tipo_plaza, p.estado AS plaza_estado, p.fecha_fin AS plaza_fecha_fin,
+                   p.fecha_liberacion AS plaza_fecha_liberacion,
+                   pc.nombre AS plaza_cargo, pd.id AS plaza_dpto_id, pd.nombre AS plaza_departamento
+            FROM empleados e
+            LEFT JOIN cargos c         ON c.id = e.cargo_id
+            LEFT JOIN departamentos d  ON d.id = e.departamento_id
+            LEFT JOIN sucursales s     ON s.id = e.sucursal_id
+            LEFT JOIN plazas p         ON p.id = e.plaza_id
+            LEFT JOIN cargos pc        ON pc.id = p.cargo_id
+            LEFT JOIN departamentos pd ON pd.id = p.departamento_id
+            WHERE e.activo = true
+            ORDER BY e.apellidos, e.nombres
+        ");
+
+        // Contrato vigente por empleado (el más reciente no cancelado)
+        $contratos = DB::connection('rrhh')->table('contratos_empleado as ce')
+            ->leftJoin('tipos_contrato as tc', 'tc.id', '=', 'ce.tipo_contrato_id')
+            ->whereNotIn('ce.estado', ['cancelado', 'borrador'])
+            ->orderBy('ce.fecha_inicio')->orderBy('ce.id')
+            ->get(['ce.empleado_id', 'ce.fecha_inicio', 'ce.fecha_fin', 'tc.codigo', 'tc.nombre'])
+            ->keyBy('empleado_id'); // keyBy conserva el último => el más reciente
+
+        $ocupantes = [];
+        foreach ($emps as $e) if ($e->plaza_id) $ocupantes[$e->plaza_id][] = $e->codigo;
+
+        $rows = [];
+        foreach ($emps as $e) {
+            $ct = $contratos[$e->id] ?? null;
+            $cod = strtoupper((string) ($ct->codigo ?? ''));
+            $esTemporal = str_starts_with($cod, 'TEMP');
+            $contratoTipo = $ct ? ($esTemporal ? 'temporal' : 'permanente') : null;
+            $tipoPlaza = $e->tipo_plaza ?: 'permanente';
+
+            $prob = [];
+            if (!$e->plaza_id) {
+                $prob[] = ['k' => 'sin_plaza', 't' => 'Sin plaza asignada'];
+            } elseif (!$e->plaza_codigo) {
+                $prob[] = ['k' => 'plaza_sin_codigo', 't' => 'Plaza sin código (fantasma)'];
+            } else {
+                if (!$e->plaza_activa) $prob[] = ['k' => 'plaza_inactiva', 't' => 'La plaza está inactiva'];
+                if ($e->plaza_cargo && $e->cargo && mb_strtolower(trim($e->plaza_cargo)) !== mb_strtolower(trim($e->cargo))) {
+                    $prob[] = ['k' => 'puesto_distinto', 't' => "Plaza de «{$e->plaza_cargo}» y su puesto es «{$e->cargo}»"];
+                }
+                if ($e->plaza_dpto_id && $e->dpto_id && (int) $e->plaza_dpto_id !== (int) $e->dpto_id) {
+                    $prob[] = ['k' => 'depto_distinto', 't' => "Plaza en «{$e->plaza_departamento}» y está en «{$e->departamento}»"];
+                }
+                if ($contratoTipo === 'temporal' && $tipoPlaza !== 'temporal') {
+                    $prob[] = ['k' => 'temporal_en_fija', 't' => 'Contrato temporal en plaza permanente'];
+                }
+                if ($contratoTipo === 'permanente' && $tipoPlaza === 'temporal') {
+                    $prob[] = ['k' => 'fijo_en_temporal', 't' => 'Contrato permanente en plaza temporal'];
+                }
+                $finPlaza = $e->plaza_fecha_fin ?: ($tipoPlaza === 'temporal' ? $e->plaza_fecha_liberacion : null);
+                if ($finPlaza && $finPlaza < $hoy) {
+                    $prob[] = ['k' => 'plaza_vencida', 't' => "La plaza venció el {$finPlaza}"];
+                }
+                if (count($ocupantes[$e->plaza_id] ?? []) > 1) {
+                    $prob[] = ['k' => 'plaza_compartida', 't' => 'Plaza compartida con ' . implode(', ', array_diff($ocupantes[$e->plaza_id], [$e->codigo]))];
+                }
+            }
+            if (!$ct) $prob[] = ['k' => 'sin_contrato', 't' => 'Sin contrato registrado'];
+            elseif ($esTemporal && $ct->fecha_fin && $ct->fecha_fin < $hoy) {
+                $prob[] = ['k' => 'contrato_vencido', 't' => "Contrato temporal vencido el {$ct->fecha_fin}"];
+            }
+
+            $rows[] = [
+                'id' => $e->id, 'codigo' => $e->codigo,
+                'nombre' => trim($e->nombres . ' ' . $e->apellidos),
+                'cargo' => $e->cargo, 'departamento' => $e->departamento, 'sucursal' => $e->sucursal,
+                'plaza' => $e->plaza_codigo, 'tipo_plaza' => $e->plaza_id ? $tipoPlaza : null,
+                'plaza_cargo' => $e->plaza_cargo, 'plaza_departamento' => $e->plaza_departamento,
+                'contrato' => $ct->nombre ?? null, 'contrato_tipo' => $contratoTipo,
+                'contrato_fin' => $ct->fecha_fin ?? null,
+                'problemas' => $prob,
+            ];
+        }
+
+        // Plazas con estado inconsistente
+        $ocupadasIds = array_keys($ocupantes);
+        $plazasInc = DB::connection('pgsql')->table('plazas as p')
+            ->leftJoin('cargos as c', 'c.id', '=', 'p.cargo_id')
+            ->leftJoin('departamentos as d', 'd.id', '=', 'p.departamento_id')
+            ->where('p.activo', true)
+            ->get(['p.id', 'p.codigo', 'p.estado', 'p.tipo_plaza', 'c.nombre as cargo', 'd.nombre as departamento'])
+            ->map(function ($p) use ($ocupadasIds) {
+                $tiene = in_array($p->id, $ocupadasIds);
+                $est = $p->estado ?: 'ocupada';
+                if ($tiene && $est === 'vacante') $p->problema = 'Marcada vacante pero tiene empleado';
+                elseif (!$tiene && $est !== 'vacante') $p->problema = 'Marcada ocupada pero no tiene empleado activo';
+                else return null;
+                return $p;
+            })->filter()->values();
+
+        $conProb = array_values(array_filter($rows, fn ($r) => count($r['problemas'])));
+        $resumen = [];
+        foreach ($conProb as $r) foreach ($r['problemas'] as $pr) $resumen[$pr['k']] = ($resumen[$pr['k']] ?? 0) + 1;
+
+        return response()->json([
+            'total_empleados' => count($rows),
+            'correctos'       => count($rows) - count($conProb),
+            'con_problemas'   => count($conProb),
+            'resumen'         => $resumen,
+            'empleados'       => $conProb,
+            'plazas_estado'   => $plazasInc,
+        ]);
+    }
+
     public function vacantesParaAsignar(Request $request)
     {
         $cargoId = $request->query('cargo_id');
