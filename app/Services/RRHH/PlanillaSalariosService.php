@@ -1122,8 +1122,8 @@ class PlanillaSalariosService
             ->whereIn('m.referencia_id', $items->pluck('id')->all())
             ->pluck('m.referencia_id')->map(fn ($v) => (int) $v)->flip()->all();
 
-        // Quincenas anteriores con planilla aprobada
-        $aprobadas = DB::connection('rrhh')->table('planillas')->where('estado', 'aprobada')
+        // Quincenas anteriores con planilla aprobada o cerrada
+        $aprobadas = DB::connection('rrhh')->table('planillas')->whereIn('estado', ['aprobada', 'cerrada'])
             ->where(fn ($q) => $q->where('anio', '<', $anio)->orWhere(fn ($q2) => $q2->where('anio', $anio)->where('mes', '<=', $mes)))
             ->get(['anio', 'mes', 'quincena'])
             ->mapWithKeys(fn ($p) => ["{$p->anio}-{$p->mes}-{$p->quincena}" => true])->all();
