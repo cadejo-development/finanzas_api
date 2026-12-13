@@ -371,6 +371,7 @@ class PlazasController extends Controller
                 'departamento_id' => 'nullable|exists:pgsql.departamentos,id',
                 'codigo'          => 'nullable|string|max:30',
                 'fecha_fin'       => 'nullable|date',
+                'tipo_plaza'      => 'nullable|in:permanente,temporal,interina',
             ]);
 
             if (empty($data['codigo'])) {
@@ -421,6 +422,7 @@ class PlazasController extends Controller
                 'departamento_id' => 'nullable|exists:pgsql.departamentos,id',
                 'codigo'          => 'nullable|string|max:30',
                 'fecha_fin'       => 'nullable|date',
+                'tipo_plaza'      => 'nullable|in:permanente,temporal,interina',
             ]);
 
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';

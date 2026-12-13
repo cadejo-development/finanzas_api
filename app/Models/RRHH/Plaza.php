@@ -13,7 +13,7 @@ class Plaza extends Model
     protected $table = 'plazas';
 
     protected $fillable = [
-        'cargo_id', 'departamento_id', 'codigo', 'fecha_fin', 'activo', 'aud_usuario',
+        'cargo_id', 'departamento_id', 'codigo', 'fecha_fin', 'tipo_plaza', 'activo', 'aud_usuario',
     ];
 
     protected $casts = [
