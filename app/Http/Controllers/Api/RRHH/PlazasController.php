@@ -133,10 +133,14 @@ class PlazasController extends Controller
             $ct = $contratos[$e->id] ?? null;
             $cod = strtoupper((string) ($ct->codigo ?? ''));
             $esTemporal = str_starts_with($cod, 'TEMP');
-            $contratoTipo = $ct ? ($esTemporal ? 'temporal' : 'permanente') : null;
+            // Solo el indefinido exige plaza permanente; servicios profesionales / pasantías no se juzgan
+            $contratoTipo = $ct ? ($esTemporal ? 'temporal' : (str_starts_with($cod, 'INDEF') ? 'permanente' : 'otro')) : null;
             $tipoPlaza = $e->tipo_plaza ?: 'permanente';
 
             $prob = [];
+            if (!$e->dpto_id) {
+                $prob[] = ['k' => 'sin_departamento', 't' => 'Sin departamento: no aparece en Puestos y Plazas'];
+            }
             if (!$e->plaza_id) {
                 $prob[] = ['k' => 'sin_plaza', 't' => 'Sin plaza asignada'];
             } elseif (!$e->plaza_codigo) {
