@@ -20,6 +20,8 @@ class PartidaPlanillaService
         $rr = DB::connection('rrhh');
         $pl = $rr->table('planillas')->where('id', $planillaId)->first();
         abort_if(!$pl, 404, 'Planilla no encontrada.');
+        abort_unless(in_array($pl->estado, ['aprobada', 'pagada', 'cerrada'], true), 422,
+            'La partida contable se genera cuando la planilla está aprobada (ya no se puede modificar).');
 
         $cta  = $rr->table('contab_cuentas')->pluck('cuenta', 'clave');
         $adv  = [];
