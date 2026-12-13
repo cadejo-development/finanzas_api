@@ -276,6 +276,28 @@ class IngresoPersonalController extends RRHHBaseController
      * Evalúa el período de prueba con puntaje de criterios.
      * Si estado=aprobado, el puntaje debe ser >= 7. Genera contrato indefinido automáticamente.
      */
+    /**
+     * PATCH /rrhh/periodos-prueba/empleado/{empleadoId}/inicio-salarios  {fecha|null, nota}
+     * Fija la fecha desde la que el empleado entra a la planilla de salarios (prioridad sobre la regla de prueba).
+     */
+    public function inicioSalarios(Request $request, int $empleadoId): JsonResponse
+    {
+        $v = $request->validate([
+            'fecha' => 'nullable|date',
+            'nota'  => 'nullable|string|max:500',
+        ]);
+        $p = PeriodoPrueba::where('empleado_id', $empleadoId)->orderByDesc('fecha_inicio')->orderByDesc('id')->first();
+        if (!$p) return response()->json(['success' => false, 'message' => 'El empleado no tiene período de prueba registrado.'], 404);
+
+        \Illuminate\Support\Facades\DB::connection('rrhh')->table('periodos_prueba')->where('id', $p->id)->update([
+            'fecha_inicio_salarios' => $v['fecha'] ?? null,
+            'inicio_salarios_por'   => Auth::user()?->email ?? 'sistema',
+            'inicio_salarios_nota'  => $v['nota'] ?? null,
+            'updated_at'            => now(),
+        ]);
+        return response()->json(['success' => true, 'periodo_prueba_id' => $p->id, 'fecha_inicio_salarios' => $v['fecha'] ?? null]);
+    }
+
     public function actualizarPeriodoPrueba(Request $request, int $id): JsonResponse
     {
         return $this->captureAndRespond($request, function () use ($request, $id) {

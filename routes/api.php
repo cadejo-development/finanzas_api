@@ -616,6 +616,8 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
     Route::delete('ingresos/{id}',                          [IngresoPersonalController::class, 'destroy']);
     Route::patch('ingresos/{id}/confirmacion',              [IngresoPersonalController::class, 'confirmar']);
     Route::patch('ingresos/{id}/periodo-prueba',            [IngresoPersonalController::class, 'actualizarPeriodoPrueba']);
+    Route::patch('periodos-prueba/empleado/{empleadoId}/inicio-salarios', [IngresoPersonalController::class, 'inicioSalarios'])
+        ->middleware('role:rrhh_admin,tecnico_planillas');
 
     // Contratos por empleado (desde expediente, sin ingreso)
     Route::get('empleados/{empleadoId}/validar-contrato',   [ContratoEmpleadoController::class, 'validarDatos']);

@@ -650,9 +650,10 @@ class PlanillaSalariosService
         if (!$ids) return [];
 
         $pruebas = [];
+        $colIni = \Illuminate\Support\Facades\Schema::connection('rrhh')->hasColumn('periodos_prueba', 'fecha_inicio_salarios');
         foreach (DB::connection('rrhh')->table('periodos_prueba')->whereIn('empleado_id', $ids)
             ->orderBy('fecha_inicio')->orderBy('id')
-            ->get(['empleado_id', 'estado', 'fecha_fin_estimada']) as $p) {
+            ->get(array_merge(['empleado_id', 'estado', 'fecha_fin_estimada'], $colIni ? ['fecha_inicio_salarios'] : [])) as $p) {
             $pruebas[(int) $p->empleado_id] = $p; // queda la más reciente
         }
 
@@ -664,6 +665,13 @@ class PlanillaSalariosService
             $desde = null;
             if (isset($pruebas[$id])) {
                 $p = $pruebas[$id];
+                if (!empty($p->fecha_inicio_salarios)) {
+                    // Fecha fijada por RRHH: manda sobre la regla de prueba
+                    $desde = Carbon::parse($p->fecha_inicio_salarios)->toDateString();
+                    if ($desde > $fin)     $mapa[$id] = null;
+                    elseif ($desde > $ini) $mapa[$id] = $desde;
+                    continue;
+                }
                 if ($p->estado !== 'aprobado') { $mapa[$id] = null; continue; }
                 if ($p->fecha_fin_estimada) {
                     $desde = Carbon::parse($p->fecha_fin_estimada)->addDay()->toDateString();
