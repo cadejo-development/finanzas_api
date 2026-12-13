@@ -124,11 +124,14 @@ class HorariosController extends RRHHBaseController
 
     /**
      * GET /rrhh/horarios/resumen-quincena?anio=2026&mes=12&q=1[&sucursal_id=]
-     * Resumen de la quincena según horarios, actualizado hasta hoy:
-     *  - Días laborados: días con turno de trabajo (tipo normal). Sin horario no cuenta.
-     *  - Horas extras: lo que pasa de 44 h en cada semana (lunes a domingo), en orden cronológico;
-     *    la semana se acumula aunque empiece en la quincena anterior.
-     *  - Nocturnidad: horas trabajadas entre 7:00 p. m. y 6:00 a. m.
+     * Resumen de la quincena con las MISMAS reglas de la planilla (PlanillaSalariosService),
+     * contado hasta hoy si la quincena está en curso:
+     *  - Días a pagar: 15 menos días no trabajados (permisos sin goce, incapacidades —ISSS desde el
+     *    4.º día, privadas completas—, ausencias injustificadas, suspensiones y un séptimo por semana
+     *    con ausencia o suspensión). Los permisos con goce y las vacaciones no descuentan.
+     *  - Horas extras: por semana ISO, lo que pasa de 44 h, solo con turnos dentro de la quincena.
+     *  - Nocturnidad: 7:00 p. m. a 12:00 a. m. y la parte después de medianoche de turnos que la cruzan (hasta 6:00 a. m.).
+     *  Las extras y nocturnidades de esta quincena se pagan en la quincena siguiente.
      */
     public function resumenQuincena(Request $request): JsonResponse
     {
@@ -142,12 +145,10 @@ class HorariosController extends RRHHBaseController
         if ($ini->gt($hoy)) {
             return response()->json(['message' => 'Solo se pueden consultar quincenas pasadas o la quincena en curso.'], 422);
         }
-        $hasta = $fin->lt($hoy) ? $fin->copy() : $hoy->copy();   // se cuenta hasta hoy
-        $desde = $ini->copy()->startOfWeek(Carbon::MONDAY);      // para acumular la semana completa
-        $LIMITE = 44.0;
+        $hasta = $fin->lt($hoy) ? $fin->copy() : $hoy->copy();
+        $DIAS_Q = \App\Services\RRHH\PlanillaCalculatorService::DIAS_QUINCENA;
 
-        // Gerencia de Operaciones: por defecto ve a su gente a cargo (sus gerentes);
-        // al escoger una sucursal ve a todo el personal de esa sucursal.
+        // Gerencia de Operaciones: por defecto su gente a cargo; con sucursal, todo el personal de esa sucursal
         $vista = $request->query('sucursal_id') ? 'sucursal' : 'equipo';
         if ($vista === 'equipo' && $this->esGerenciaOps() && !$this->esAdminRrhh()) {
             $propio = DB::connection('pgsql')->table('empleados')
@@ -157,11 +158,12 @@ class HorariosController extends RRHHBaseController
         } else {
             $ids = $this->resolverEmpleadosIds($request);
         }
+
         $base = [
             'vista' => $vista,
             'periodo' => ['anio' => $anio, 'mes' => $mes, 'q' => $q, 'inicio' => $ini->toDateString(), 'fin' => $fin->toDateString(),
                           'hasta' => $hasta->toDateString(), 'en_curso' => $fin->gte($hoy)],
-            'limite_semanal' => $LIMITE,
+            'limite_semanal' => 44,
             'sucursales' => $this->getSucursalesParaSelector(),
         ];
         if (empty($ids)) return response()->json($base + ['empleados' => [], 'totales' => null]);
@@ -169,137 +171,113 @@ class HorariosController extends RRHHBaseController
         $emps = DB::connection('pgsql')->table('empleados as e')
             ->leftJoin('cargos as c', 'e.cargo_id', '=', 'c.id')
             ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
+            ->leftJoin('tipos_sucursal as ts', 'ts.id', '=', 's.tipo_sucursal_id')
             ->whereIn('e.id', $ids)->where('e.activo', true)
             ->orderBy('c.nombre')->orderBy('e.nombres')
-            ->leftJoin('tipos_sucursal as ts', 'ts.id', '=', 's.tipo_sucursal_id')
-            ->get(['e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'e.fecha_ingreso', 'c.nombre as cargo', 's.nombre as sucursal', 'ts.codigo as tipo_sucursal']);
+            ->get(['e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'e.fecha_ingreso', 'c.nombre as cargo', 's.nombre as sucursal', 's.geo_departamento_id', 'ts.codigo as tipo_sucursal']);
 
-        // Permisos e incapacidades: mismo cálculo que la planilla (sin goce e incapacidades descuentan;
-        // ISSS a partir del 4.º día). Los permisos con goce se pagan: cuentan como laborados.
-        $svc      = app(\App\Services\RRHH\PlanillaSalariosService::class);
-        $permisos = $svc->getPermisos($ids, $ini, $hasta);
-        $incaps   = $svc->getIncapacidades($ids, $ini, $hasta);
-        $vacio    = collect();
+        // ── Mismos datos que la planilla, hasta hoy ─────────────────────────────
+        $svc       = app(\App\Services\RRHH\PlanillaSalariosService::class);
+        $permisos  = $svc->getPermisos($ids, $ini, $hasta);
+        $incaps    = $svc->getIncapacidades($ids, $ini, $hasta);
+        $ausencias = $svc->getAusencias($ids, $ini, $hasta);
+        $suspens   = $svc->getSuspensiones($ids, $ini, $hasta);
+        $vacio     = collect();
+        // Asuetos trabajados en esta quincena (la planilla los paga en la quincena siguiente)
+        $asuetos   = $svc->getAsuetosEnRango($ini, $hasta);
+        $horAsueto = $svc->getHorariosNormalEnAsuetos($ids, $asuetos);
 
-        $turnos = HorarioEmpleado::whereIn('empleado_id', $ids)
-            ->whereBetween('fecha', [$desde->toDateString(), $fin->toDateString()])
-            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin', 'tipo'])
+        // Turnos de la quincena hasta hoy (para extras y nocturnidad, como la planilla)
+        $turnos = DB::connection('pgsql')->table('horarios_empleado')
+            ->whereIn('empleado_id', $ids)
+            ->whereBetween('fecha', [$ini->toDateString(), $hasta->toDateString()])
+            ->where('tipo', 'normal')->whereNotNull('hora_inicio')->whereNotNull('hora_fin')
+            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin'])
             ->groupBy('empleado_id');
-
-        // Ausencias injustificadas y días de suspensión: se quita el día y el séptimo de esa semana
-        $rangoQ = [$ini->toDateString(), $hasta->toDateString()];
-        $faltas = [];   // empleado_id => [fecha => 'ausencia'|'suspension']
-        foreach (\App\Models\RRHH\AusenciaInjustificada::whereIn('empleado_id', $ids)->whereBetween('fecha', $rangoQ)->get(['empleado_id', 'fecha']) as $a) {
-            $faltas[$a->empleado_id][substr((string) ($a->fecha instanceof Carbon ? $a->fecha->toDateString() : $a->fecha), 0, 10)] = 'ausencia';
-        }
-        foreach (\App\Models\RRHH\DiaSuspension::with('amonestacion:id,empleado_id')
-            ->whereHas('amonestacion', fn ($q) => $q->whereIn('empleado_id', $ids)->where('estado', 'aprobado')
-                ->where('aplica_suspension', true)->where('invalidada', false))
-            ->whereBetween('fecha', $rangoQ)->get() as $s) {
-            $faltas[$s->amonestacion->empleado_id][substr((string) ($s->fecha instanceof Carbon ? $s->fecha->toDateString() : $s->fecha), 0, 10)] = 'suspension';
-        }
-
-        $min = fn ($h) => ((int) substr($h, 0, 2)) * 60 + (int) substr($h, 3, 2);
-        $nocturnos = function (int $a, int $b): int {       // minutos entre 19:00 y 06:00 (b puede pasar de 1440)
-            $n = 0;
-            foreach ([[0, 360], [1140, 1800], [2580, 2880]] as [$x, $y]) {
-                $n += max(0, min($b, $y) - max($a, $x));
-            }
-            return $n;
-        };
+        $prog = DB::connection('pgsql')->table('horarios_empleado')
+            ->whereIn('empleado_id', $ids)
+            ->whereBetween('fecha', [$ini->toDateString(), $fin->toDateString()])
+            ->where('tipo', 'normal')
+            ->selectRaw('empleado_id, count(distinct fecha) as n')->groupBy('empleado_id')->pluck('n', 'empleado_id');
+        $toMins = fn (string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
 
         $filas = [];
         foreach ($emps as $e) {
-            $porDia = [];   // fecha => [min, noct, programado]
-            foreach ($turnos->get($e->id, collect()) as $t) {
-                if ($t->tipo !== 'normal' || !$t->hora_inicio || !$t->hora_fin) continue;
-                $f = $t->fecha instanceof Carbon ? $t->fecha->toDateString() : substr((string) $t->fecha, 0, 10);
-                $a = $min($t->hora_inicio); $b = $min($t->hora_fin);
-                if ($b <= $a) $b += 1440;
-                $porDia[$f] ??= ['min' => 0, 'noct' => 0];
-                $porDia[$f]['min']  += $b - $a;
-                $porDia[$f]['noct'] += $nocturnos($a, $b);
-            }
-            ksort($porDia);
-            $misFaltas = $faltas[$e->id] ?? [];
-            // El día de ausencia o suspensión no se trabajó: no suma días ni horas
-            foreach (array_keys($misFaltas) as $f) unset($porDia[$f]);
-            $nAus  = count(array_filter($misFaltas, fn ($t) => $t === 'ausencia'));
-            $nSusp = count(array_filter($misFaltas, fn ($t) => $t === 'suspension'));
-            $semFalta = [];
-            foreach (array_keys($misFaltas) as $f) $semFalta[Carbon::parse($f, $tz)->startOfWeek(Carbon::MONDAY)->toDateString()] = true;
-            $nSeptimos = count($semFalta);
+            $eid = (int) $e->id;
 
-            $dias = 0; $prog = 0; $minT = 0; $noct = 0; $extra = 0.0;
-            $semanas = []; $acum = []; // semana => horas acumuladas
-            foreach ($porDia as $f => $d) {
-                $fc = Carbon::parse($f, $tz);
-                $sem = $fc->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
-                $dentro = $f >= $ini->toDateString() && $f <= $fin->toDateString();
-                if ($dentro) $prog++;
-                if ($f > $hasta->toDateString()) continue;           // aún no ocurre
-                $h = $d['min'] / 60;
-                $antes = $acum[$sem] ?? 0.0;
-                $acum[$sem] = $antes + $h;
-                $ex = max(0, $acum[$sem] - max($LIMITE, $antes));     // lo que pasa de 44 en este día
-                if (!$dentro) continue;                               // días de la quincena anterior solo suman a la semana
-                $dias++; $minT += $d['min']; $noct += $d['noct']; $extra += $ex;
-                $semanas[$sem] ??= ['inicio' => $sem, 'fin' => $fc->copy()->endOfWeek(Carbon::SUNDAY)->toDateString(), 'horas' => 0, 'extras' => 0];
-                $semanas[$sem]['horas']  = round($acum[$sem], 2);
-                $semanas[$sem]['extras'] = round(($semanas[$sem]['extras'] ?? 0) + $ex, 2);
+            // Días a pagar (calcularLinea de la planilla)
+            $desdeEf = $ini->copy();
+            if ($e->fecha_ingreso && Carbon::parse($e->fecha_ingreso, $tz)->startOfDay()->gt($desdeEf)) {
+                $desdeEf = Carbon::parse($e->fecha_ingreso, $tz)->startOfDay();
             }
+            $diasEfectivos = $desdeEf->gt($hasta) ? 0 : min($DIAS_Q, (int) $desdeEf->diffInDays($hasta) + 1);
+            $noTrab = $svc->calcDiasNoTrabajados($eid, $permisos, $incaps, $vacio, $ausencias, $suspens, $desdeEf, $hasta);
+            $diasPagar = min($DIAS_Q, max(0, $diasEfectivos - $noTrab));
 
-            // Permisos sin goce e incapacidades (días que descuenta la planilla)
-            $sinGoce = 0.0; $diasConGoce = [];
-            foreach ($permisos->where('empleado_id', $e->id) as $p) {
-                $nd = (float) ($p->dias ?? ($p->horas_solicitadas ? $p->horas_solicitadas / 8 : 0));
-                if ($p->tipoPermiso && $p->tipoPermiso->categoria === 'sin_goce') { $sinGoce += $nd; continue; }
-                $f0 = Carbon::parse($p->fecha, $tz);
-                for ($i = 0; $i < (int) floor($nd); $i++) {
-                    $fx = $f0->copy()->addDays($i)->toDateString();
-                    if ($fx >= $ini->toDateString() && $fx <= $hasta->toDateString()) $diasConGoce[$fx] = true;
+            // Desglose de los descuentos
+            $sinGoce = 0.0;
+            foreach ($permisos->where('empleado_id', $eid) as $p) {
+                if ($p->tipoPermiso && $p->tipoPermiso->categoria === 'sin_goce') {
+                    $sinGoce += (float) ($p->dias ?? ($p->horas_solicitadas ? $p->horas_solicitadas / 8 : 0));
                 }
             }
-            $noTrab = $svc->calcDiasNoTrabajados($e->id, $permisos, $incaps, $vacio, $vacio, $vacio, $ini, $hasta);
-            $diasIncap = max(0, round($noTrab - $sinGoce, 2));
-            $descontados = $nAus + $nSusp + $nSeptimos + $sinGoce + $diasIncap;
+            $misAus  = $ausencias->where('empleado_id', $eid);
+            $misSusp = $suspens->filter(fn ($s) => $s->amonestacion?->empleado_id === $eid);
+            $faltas = [];
+            foreach ($misAus as $a)  $faltas[Carbon::parse($a->fecha)->toDateString()] = 'ausencia';
+            foreach ($misSusp as $s) $faltas[Carbon::parse($s->fecha)->toDateString()] = 'suspension';
+            ksort($faltas);
+            $nSept = count(\App\Services\RRHH\PlanillaSalariosService::semanasConAusencia(
+                collect($misAus->all())->concat($misSusp->all())));
+            $incapDias = max(0, round($noTrab - $sinGoce - $misAus->count() - $misSusp->count() - $nSept, 2));
+
+            // Extras (semana ISO dentro de la quincena) y nocturnidad
+            $porSemana = []; $noct = 0; $minT = 0; $diasTurno = [];
+            foreach ($turnos->get($eid, collect()) as $t) {
+                $i = $toMins($t->hora_inicio); $f = $toMins($t->hora_fin);
+                if ($f <= $i) $f += 1440;
+                $wk = Carbon::parse($t->fecha)->format('o-W');
+                $porSemana[$wk] ??= ['inicio' => Carbon::parse($t->fecha)->startOfWeek(Carbon::MONDAY)->toDateString(), 'horas' => 0.0];
+                $porSemana[$wk]['horas'] += ($f - $i) / 60.0;
+                $minT += $f - $i;
+                $diasTurno[substr((string) $t->fecha, 0, 10)] = true;
+                $n = 0;
+                $z1s = max($i, 19 * 60); $z1e = min($f, 24 * 60);
+                if ($z1e > $z1s) $n += $z1e - $z1s;
+                if ($f > 1440) $n += min($f, 1440 + 6 * 60) - 1440;
+                $noct += $n;
+            }
+            ksort($porSemana);
+            $extras = 0.0; $semanas = [];
+            foreach ($porSemana as $w) {
+                $ex = max(0.0, $w['horas'] - 44.0);
+                $extras += $ex;
+                $semanas[] = ['inicio' => $w['inicio'], 'fin' => Carbon::parse($w['inicio'])->addDays(6)->toDateString(),
+                              'horas' => round($w['horas'], 2), 'extras' => round($ex, 2)];
+            }
 
             $administrativo = ($e->tipo_sucursal ?? '') !== 'operativa';
-            if ($administrativo) {
-                // Administrativos no llevan horario: se asumen los 15 días de la quincena
-                // (a la fecha si está en curso, y desde su ingreso si entró en la quincena)
-                $desdeBase = $ini->copy();
-                if ($e->fecha_ingreso && Carbon::parse($e->fecha_ingreso, $tz)->gt($desdeBase)) $desdeBase = Carbon::parse($e->fecha_ingreso, $tz)->startOfDay();
-                $baseDias = $desdeBase->gt($hasta) ? 0 : min(15, (int) $desdeBase->diffInDays($hasta) + 1);
-                if (!$fin->gt($hoy) && $desdeBase->lte($ini)) $baseDias = 15;   // quincena cerrada completa
-                $dias = max(0, round($baseDias - $descontados, 2));
-                $prog = 15;
-            } else {
-                // Restaurantes: por horario; los permisos con goce (día completo) se pagan y cuentan como laborados
-                foreach (array_keys($diasConGoce) as $fx) {
-                    if (!isset($porDia[$fx]) && !isset($misFaltas[$fx])) $dias++;
-                }
-            }
-
             $filas[] = [
-                'id' => $e->id, 'codigo' => $e->codigo,
-                'administrativo' => $administrativo,
-                'sin_goce'       => round($sinGoce, 2),
-                'incapacidad'    => $diasIncap,
+                'id' => $eid, 'codigo' => $e->codigo,
                 'nombre' => trim($e->nombres . ' ' . $e->apellidos),
                 'cargo' => $e->cargo ?? '', 'sucursal' => $e->sucursal ?? '',
-                'dias_laborados'  => $dias,
-                'dias_programados'=> $prog,
-                'horas'           => round($minT / 60, 2),
-                'nocturnas'       => round($noct / 60, 2),
-                'extras'          => round($extra, 2),
-                'ausencias'       => $nAus,
-                'suspension'      => $nSusp,
-                'septimos'        => $nSeptimos,
-                'dias_descontados'=> round($descontados, 2),
-                'fechas_faltas'   => $misFaltas,
-                'sin_horario'     => !$administrativo && $prog === 0,
-                'semanas'         => array_values($semanas),
+                'administrativo'   => $administrativo,
+                'dias_laborados'   => round($diasPagar, 2),        // días a pagar según planilla
+                'dias_turno'       => count($diasTurno),            // días con turno registrado a la fecha
+                'dias_programados' => (int) ($prog[$eid] ?? 0),
+                'horas'            => round($minT / 60, 2),
+                'nocturnas'        => round($noct / 60, 2),
+                'extras'           => round($extras, 2),
+                'asuetos'          => $svc->contarAsuetosEmpleado($eid, $e->geo_departamento_id !== null ? (int) $e->geo_departamento_id : null, $asuetos, $horAsueto),
+                'ausencias'        => $misAus->count(),
+                'suspension'       => $misSusp->count(),
+                'septimos'         => $nSept,
+                'incapacidad'      => $incapDias,
+                'sin_goce'         => round($sinGoce, 2),
+                'dias_descontados' => round($noTrab, 2),
+                'fechas_faltas'    => $faltas,
+                'sin_horario'      => !$administrativo && !isset($prog[$eid]),
+                'semanas'          => $semanas,
             ];
         }
 
@@ -309,17 +287,18 @@ class HorariosController extends RRHHBaseController
             'totales' => [
                 'personas' => $col->count(),
                 'sin_horario' => $col->where('sin_horario', true)->count(),
-                'dias_laborados' => $col->sum('dias_laborados'),
+                'dias_laborados' => round($col->sum('dias_laborados'), 2),
                 'horas' => round($col->sum('horas'), 2),
                 'nocturnas' => round($col->sum('nocturnas'), 2),
                 'extras' => round($col->sum('extras'), 2),
                 'con_extras' => $col->where('extras', '>', 0)->count(),
+                'asuetos' => $col->sum('asuetos'),
                 'ausencias' => $col->sum('ausencias'),
                 'suspension' => $col->sum('suspension'),
                 'septimos' => $col->sum('septimos'),
                 'incapacidad' => round($col->sum('incapacidad'), 2),
                 'sin_goce' => round($col->sum('sin_goce'), 2),
-                'dias_descontados' => $col->sum('dias_descontados'),
+                'dias_descontados' => round($col->sum('dias_descontados'), 2),
             ],
         ]);
     }
