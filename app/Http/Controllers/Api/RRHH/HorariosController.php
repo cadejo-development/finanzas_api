@@ -547,6 +547,45 @@ class HorariosController extends RRHHBaseController
      * GET /rrhh/horarios/mi-horario
      * Devuelve el horario semanal del empleado autenticado (solo lectura).
      */
+    /**
+     * GET /rrhh/horarios/mi-resumen
+     * Para la pantalla de inicio del colaborador: sus solicitudes de permiso y vacaciones pendientes
+     * y sus ausencias injustificadas recientes (respeta "Ver como").
+     */
+    public function miResumen(Request $request): JsonResponse
+    {
+        $tz = 'America/El_Salvador';
+        $hoy = Carbon::now($tz)->startOfDay();
+        $eid = DB::connection('pgsql')->table('empleados')
+            ->where('user_id', $this->getEffectiveUser()->id)->orderByDesc('activo')->value('id');
+        if (!$eid) return response()->json(['permisos' => [], 'vacaciones' => [], 'ausencias' => [], 'ausencias_quincena' => 0]);
+
+        $permisos = DB::connection('rrhh')->table('permisos as p')
+            ->leftJoin('tipos_permiso as tp', 'tp.id', '=', 'p.tipo_permiso_id')
+            ->where('p.empleado_id', $eid)->where('p.estado', 'like', 'pendiente%')
+            ->orderBy('p.fecha')
+            ->get(['p.id', 'p.fecha', 'p.dias', 'p.es_dia_completo', 'p.hora_inicio', 'p.hora_fin', 'p.estado', 'tp.nombre as tipo']);
+        $vacaciones = DB::connection('rrhh')->table('vacaciones')
+            ->where('empleado_id', $eid)->where('estado', 'like', 'pendiente%')
+            ->orderBy('fecha_inicio')
+            ->get(['id', 'fecha_inicio', 'fecha_fin', 'dias', 'estado']);
+
+        // Ausencias injustificadas de los últimos 60 días (las cubiertas por incapacidad no cuentan)
+        $ausencias = DB::connection('rrhh')->table('ausencias_injustificadas')
+            ->where('empleado_id', $eid)
+            ->whereBetween('fecha', [$hoy->copy()->subDays(60)->toDateString(), $hoy->toDateString()])
+            ->whereNull('cubierta_por_incapacidad_id')
+            ->orderByDesc('fecha')->get(['id', 'fecha']);
+        $iniQ = $hoy->day <= 15 ? $hoy->copy()->startOfMonth() : $hoy->copy()->day(16);
+
+        return response()->json([
+            'permisos' => $permisos,
+            'vacaciones' => $vacaciones,
+            'ausencias' => $ausencias->map(fn ($a) => ['id' => $a->id, 'fecha' => substr((string) $a->fecha, 0, 10)])->values(),
+            'ausencias_quincena' => $ausencias->filter(fn ($a) => substr((string) $a->fecha, 0, 10) >= $iniQ->toDateString())->count(),
+        ]);
+    }
+
     public function miHorario(Request $request): JsonResponse
     {
         $semanaInicio = $request->query('semana_inicio');
