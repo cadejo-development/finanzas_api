@@ -178,10 +178,22 @@ class HorariosController extends RRHHBaseController
 
         // ── Mismos datos que la planilla, hasta hoy ─────────────────────────────
         $svc       = app(\App\Services\RRHH\PlanillaSalariosService::class);
-        $permisos  = $svc->getPermisos($ids, $ini, $hasta);
-        $incaps    = $svc->getIncapacidades($ids, $ini, $hasta);
-        $ausencias = $svc->getAusencias($ids, $ini, $hasta);
-        $suspens   = $svc->getSuspensiones($ids, $ini, $hasta);
+        // Días a pagar: igual que la planilla (que se corre entre el 12 y el 14): asume la quincena
+        // completa y descuenta lo registrado en toda la quincena (incluye permisos/incapacidades futuros).
+        $permisos  = $svc->getPermisos($ids, $ini, $fin);
+        $incaps    = $svc->getIncapacidades($ids, $ini, $fin);
+        $ausencias = $svc->getAusencias($ids, $ini, $fin);
+        $suspens   = $svc->getSuspensiones($ids, $ini, $fin);
+
+        // Control de 44 h: semanas completas (lunes a domingo) que tocan la quincena, con lo programado
+        $semIni = $ini->copy()->startOfWeek(Carbon::MONDAY);
+        $semFin = $fin->copy()->endOfWeek(Carbon::SUNDAY)->startOfDay();
+        $turnosSemana = DB::connection('pgsql')->table('horarios_empleado')
+            ->whereIn('empleado_id', $ids)
+            ->whereBetween('fecha', [$semIni->toDateString(), $semFin->toDateString()])
+            ->where('tipo', 'normal')->whereNotNull('hora_inicio')->whereNotNull('hora_fin')
+            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin'])
+            ->groupBy('empleado_id');
         $vacio     = collect();
         // Asuetos trabajados en esta quincena (la planilla los paga en la quincena siguiente)
         $asuetos   = $svc->getAsuetosEnRango($ini, $hasta);
@@ -210,8 +222,8 @@ class HorariosController extends RRHHBaseController
             if ($e->fecha_ingreso && Carbon::parse($e->fecha_ingreso, $tz)->startOfDay()->gt($desdeEf)) {
                 $desdeEf = Carbon::parse($e->fecha_ingreso, $tz)->startOfDay();
             }
-            $diasEfectivos = $desdeEf->gt($hasta) ? 0 : min($DIAS_Q, (int) $desdeEf->diffInDays($hasta) + 1);
-            $noTrab = $svc->calcDiasNoTrabajados($eid, $permisos, $incaps, $vacio, $ausencias, $suspens, $desdeEf, $hasta);
+            $diasEfectivos = $desdeEf->gt($fin) ? 0 : min($DIAS_Q, (int) $desdeEf->diffInDays($fin) + 1);
+            $noTrab = $svc->calcDiasNoTrabajados($eid, $permisos, $incaps, $vacio, $ausencias, $suspens, $desdeEf, $fin);
             $diasPagar = min($DIAS_Q, max(0, $diasEfectivos - $noTrab));
 
             // Desglose de los descuentos
@@ -256,6 +268,21 @@ class HorariosController extends RRHHBaseController
                               'horas' => round($w['horas'], 2), 'extras' => round($ex, 2)];
             }
 
+            // Semanas completas programadas (control de 44 h; no cambia lo que se paga)
+            $semCompletas = [];
+            foreach ($turnosSemana->get($eid, collect()) as $t) {
+                $i = $toMins($t->hora_inicio); $f = $toMins($t->hora_fin);
+                if ($f <= $i) $f += 1440;
+                $lun = Carbon::parse($t->fecha)->startOfWeek(Carbon::MONDAY)->toDateString();
+                $semCompletas[$lun] = ($semCompletas[$lun] ?? 0) + ($f - $i) / 60.0;
+            }
+            ksort($semCompletas);
+            $semanasControl = [];
+            foreach ($semCompletas as $lun => $hs) {
+                $semanasControl[] = ['inicio' => $lun, 'fin' => Carbon::parse($lun)->addDays(6)->toDateString(),
+                                     'horas' => round($hs, 2), 'excede' => $hs > 44.0];
+            }
+
             $administrativo = ($e->tipo_sucursal ?? '') !== 'operativa';
             $filas[] = [
                 'id' => $eid, 'codigo' => $e->codigo,
@@ -278,6 +305,8 @@ class HorariosController extends RRHHBaseController
                 'fechas_faltas'    => $faltas,
                 'sin_horario'      => !$administrativo && !isset($prog[$eid]),
                 'semanas'          => $semanas,
+                'semanas_completas'=> $semanasControl,
+                'semanas_mas_44'   => count(array_filter($semanasControl, fn ($s) => $s['excede'])),
             ];
         }
 
@@ -292,6 +321,7 @@ class HorariosController extends RRHHBaseController
                 'nocturnas' => round($col->sum('nocturnas'), 2),
                 'extras' => round($col->sum('extras'), 2),
                 'con_extras' => $col->where('extras', '>', 0)->count(),
+                'con_semanas_mas_44' => $col->where('semanas_mas_44', '>', 0)->count(),
                 'asuetos' => $col->sum('asuetos'),
                 'ausencias' => $col->sum('ausencias'),
                 'suspension' => $col->sum('suspension'),
