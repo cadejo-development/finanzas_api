@@ -155,7 +155,7 @@ class HorariosController extends RRHHBaseController
                 ->where('user_id', $this->getEffectiveUser()->id)->where('activo', true)->value('id');
             $ids = $propio ? ($this->lineaPorJerarquia((int) $propio) ?? []) : [];
             $vista = 'a_cargo';
-        } elseif ($vista === 'equipo' && ($this->esAdminRrhh() || $this->esAnalistaRrhh())) {
+        } elseif ($vista === 'equipo' && ($this->esAdminRrhh() || $this->esAnalistaRrhh() || $this->getEffectiveUser()->hasRole('direccion'))) {
             // RRHH: por defecto su gente a cargo según el organigrama; "toda la empresa" solo si lo pide
             $propio = $this->miEmpleadoId();
             $area = ($propio && !$request->boolean('todos')) ? $this->areaPorJerarquia($propio) : null;
@@ -177,7 +177,7 @@ class HorariosController extends RRHHBaseController
                           'hasta' => $hasta->toDateString(), 'en_curso' => $fin->gte($hoy)],
             'limite_semanal' => 44,
             'sucursales' => $this->getSucursalesParaSelector(),
-            'puede_ver_todos' => $this->esAdminRrhh() || $this->esAnalistaRrhh(),
+            'puede_ver_todos' => $this->esAdminRrhh() || $this->esAnalistaRrhh() || $this->getEffectiveUser()->hasRole('direccion'),
             'hoy' => $hoy->toDateString(),
             'extras' => self::ventanaExtras($anio, $mes, $q, $hoy) + [
                 'puede_aprobar' => ($this->esGerenciaOps() || $this->esAdminRrhh()),
