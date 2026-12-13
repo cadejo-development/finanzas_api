@@ -113,6 +113,7 @@ class PlazasController extends Controller
             LEFT JOIN cargos pc        ON pc.id = p.cargo_id
             LEFT JOIN departamentos pd ON pd.id = p.departamento_id
             WHERE e.activo = true
+              AND e.codigo NOT LIKE 'EXT-%'
             ORDER BY e.apellidos, e.nombres
         ");
 
@@ -162,8 +163,8 @@ class PlazasController extends Controller
                     $prob[] = ['k' => 'plaza_compartida', 't' => 'Plaza compartida con ' . implode(', ', array_diff($ocupantes[$e->plaza_id], [$e->codigo]))];
                 }
             }
-            if (!$ct) $prob[] = ['k' => 'sin_contrato', 't' => 'Sin contrato registrado'];
-            elseif ($esTemporal && $ct->fecha_fin && $ct->fecha_fin < $hoy) {
+            // Sin contrato en el portal (personal antiguo): se asume permanente y no se marca como diferencia
+            if ($ct && $esTemporal && $ct->fecha_fin && $ct->fecha_fin < $hoy) {
                 $prob[] = ['k' => 'contrato_vencido', 't' => "Contrato temporal vencido el {$ct->fecha_fin}"];
             }
 
@@ -211,7 +212,10 @@ class PlazasController extends Controller
             });
         krsort($porAnio);
 
+        $sinContrato = count(array_filter($rows, fn ($r) => !$r['contrato']));
+
         return response()->json([
+            'sin_contrato'    => $sinContrato,
             'temporales_por_anio' => $porAnio,
             'total_empleados' => count($rows),
             'correctos'       => count($rows) - count($conProb),
