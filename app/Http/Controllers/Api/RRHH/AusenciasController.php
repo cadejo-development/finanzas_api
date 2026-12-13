@@ -91,6 +91,12 @@ class AusenciasController extends RRHHBaseController
                 'creado_por'       => $this->creadoPor(),
             ]);
 
+            // La incapacidad prevalece sobre la falta: si ese día ya tiene incapacidad, queda cubierta
+            $incId = Incapacidad::where('empleado_id', $validated['empleado_id'])
+                ->where('fecha_inicio', '<=', $validated['fecha'])->where('fecha_fin', '>=', $validated['fecha'])
+                ->value('id');
+            if ($incId) $ausencia->update(['cubierta_por_incapacidad_id' => $incId]);
+
             $arr         = $this->enrichWithEmpleadoData([$ausencia->toArray()]);
             $empNombre   = $arr[0]['empleado_nombre'] ?? "Empleado #{$validated['empleado_id']}";
             $sucursal    = $arr[0]['sucursal_nombre']  ?? null;

@@ -102,14 +102,12 @@ class IncapacidadesController extends RRHHBaseController
 
             $incapacidad->load('tipoIncapacidad');
 
-            // Marcar ausencias injustificadas como cubiertas por esta incapacidad (solo ISSS, ≤ 3 días)
-            // El registro de ausencia se conserva pero no se descuenta al empleado
-            if (($validated['tipo_institucion'] ?? null) === 'isss' && $dias <= 3) {
-                AusenciaInjustificada::where('empleado_id', $validated['empleado_id'])
-                    ->whereBetween('fecha', [$validated['fecha_inicio'], $validated['fecha_fin']])
-                    ->whereNull('cubierta_por_incapacidad_id')
-                    ->update(['cubierta_por_incapacidad_id' => $incapacidad->id]);
-            }
+            // La incapacidad prevalece sobre la falta: las ausencias injustificadas de esos días quedan
+            // cubiertas (se conservan pero no se descuentan) y la jefatura puede quitarlas.
+            $faltasCubiertas = AusenciaInjustificada::where('empleado_id', $validated['empleado_id'])
+                ->whereBetween('fecha', [$validated['fecha_inicio'], $validated['fecha_fin']])
+                ->whereNull('cubierta_por_incapacidad_id')
+                ->update(['cubierta_por_incapacidad_id' => $incapacidad->id]);
 
             $arr = $this->enrichWithEmpleadoData([$incapacidad->toArray()]);
 
@@ -125,6 +123,9 @@ class IncapacidadesController extends RRHHBaseController
                 'Hasta'        => $validated['fecha_fin'],
                 'Días'         => $dias . ' día(s)',
                 'Observaciones'=> $validated['observaciones'] ?? null,
+                'Faltas injustificadas cubiertas' => $faltasCubiertas
+                    ? $faltasCubiertas . ' — ya no se descuentan; puedes quitarlas en Ausencias Injustificadas'
+                    : null,
             ]);
 
             // Notificar al supervisor cuando el empleado reporta su propia incapacidad

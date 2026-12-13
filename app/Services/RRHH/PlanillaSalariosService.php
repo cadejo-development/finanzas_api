@@ -1121,6 +1121,7 @@ class PlanillaSalariosService
     {
         return AusenciaInjustificada::whereIn('empleado_id', $empIds)
             ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
+            ->whereNull('cubierta_por_incapacidad_id') // regularizada o cubierta por incapacidad: no se descuenta
             ->get();
     }
 
