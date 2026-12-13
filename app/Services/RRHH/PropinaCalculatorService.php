@@ -128,23 +128,25 @@ class PropinaCalculatorService
             $total += 1;
             $detalle[] = ['tipo' => 'ausencia_injustificada', 'dias' => 1, 'fecha' => $a->fecha instanceof Carbon ? $a->fecha->toDateString() : $a->fecha];
         }
-        // Pérdida de séptimo: 1 día por semana (lunes a domingo) con ausencia injustificada
-        foreach (\App\Services\RRHH\PlanillaSalariosService::semanasConAusencia($ausencias) as $lunes) {
-            $total += 1;
-            $detalle[] = ['tipo' => 'perdida_septimo', 'dias' => 1, 'fecha' => $lunes];
-        }
-
         // Suspensiones disciplinarias
-        $suspensiones = DiaSuspension::whereHas('amonestacion', fn($q) => $q
+        $diasSusp = DiaSuspension::whereHas('amonestacion', fn($q) => $q
             ->where('empleado_id', $empleadoId)
             ->where('estado', 'aprobado')
             ->where('aplica_suspension', true)
             ->where('invalidada', false)
-        )->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])->count();
+        )->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])->get(['fecha']);
+        $suspensiones = $diasSusp->count();
 
         if ($suspensiones > 0) {
             $total += $suspensiones;
             $detalle[] = ['tipo' => 'suspension', 'dias' => $suspensiones];
+        }
+
+        // Pérdida de séptimo: 1 día por semana (lunes a domingo) con ausencia injustificada o suspensión,
+        // igual que en la planilla
+        foreach (\App\Services\RRHH\PlanillaSalariosService::semanasConAusencia($ausencias->concat($diasSusp)) as $lunes) {
+            $total += 1;
+            $detalle[] = ['tipo' => 'perdida_septimo', 'dias' => 1, 'fecha' => $lunes];
         }
 
         // Suspensión de propina (amonestación aprobada): solo afecta la propina, no el salario
