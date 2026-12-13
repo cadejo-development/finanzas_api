@@ -233,6 +233,11 @@ class PlanillaSalariosService
         $fechaIngresoEfectiva = isset($emp['fecha_ingreso_efectiva'])
             ? Carbon::parse($emp['fecha_ingreso_efectiva'])
             : null;
+        // Ingreso nuevo a mitad de quincena: se paga desde su fecha de ingreso
+        if (!$fechaIngresoEfectiva && !empty($emp['fecha_ingreso'])) {
+            $fi = Carbon::parse($emp['fecha_ingreso'])->startOfDay();
+            if ($fi->gt($fechaInicio)) $fechaIngresoEfectiva = $fi;
+        }
         $desdeEfectivo = ($fechaIngresoEfectiva && $fechaIngresoEfectiva->gt($fechaInicio))
             ? $fechaIngresoEfectiva
             : $fechaInicio;
