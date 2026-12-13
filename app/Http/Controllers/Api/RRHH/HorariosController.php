@@ -203,8 +203,8 @@ class HorariosController extends RRHHBaseController
         // Más las faltas de quincenas anteriores que quedaron pendientes (se marcaron después de
         // aprobar esa planilla): la planilla de esta quincena las descuenta. En el resumen de su
         // quincena original siguen apareciendo en su fecha real.
-        $ausencias = $svc->getAusencias($ids, $ini, $fin)
-            ->concat($svc->getFaltasPendientes('ausencia', $ids, $anio, $mes, $q, $ini));
+        $ausencias = $svc->sinDiasIncapacitados($svc->getAusencias($ids, $ini, $fin)
+            ->concat($svc->getFaltasPendientes('ausencia', $ids, $anio, $mes, $q, $ini)));
         $suspens   = $svc->getSuspensiones($ids, $ini, $fin)
             ->concat($svc->getFaltasPendientes('suspension', $ids, $anio, $mes, $q, $ini));
         $septAplic = $svc->getSeptimosAplicados($ids, $anio, $mes, $q, $ini);

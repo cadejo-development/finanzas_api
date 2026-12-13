@@ -394,8 +394,9 @@ class PlanillaSalariosService
             'vacaciones'        => $this->getVacaciones($empIds, $fechaInicio, $fechaFin),
             // Incluye las ausencias/suspensiones de quincenas anteriores que se marcaron después de
             // aprobar esa planilla (p. ej. el 15): quedan pendientes y se descuentan en ésta.
-            'ausencias'         => $this->getAusencias($empIds, $fechaInicio, $fechaFin)
-                                       ->concat($this->getFaltasPendientes('ausencia', $empIds, $anio, $mes, $quincena, $fechaInicio)),
+            // La incapacidad prevalece sobre la falta: no se descuenta una ausencia en un día incapacitado.
+            'ausencias'         => $this->sinDiasIncapacitados($this->getAusencias($empIds, $fechaInicio, $fechaFin)
+                                       ->concat($this->getFaltasPendientes('ausencia', $empIds, $anio, $mes, $quincena, $fechaInicio))),
             'suspensiones'      => $this->getSuspensiones($empIds, $fechaInicio, $fechaFin)
                                        ->concat($this->getFaltasPendientes('suspension', $empIds, $anio, $mes, $quincena, $fechaInicio)),
             // Semanas cuyo séptimo ya se cobró en otra planilla (semana partida entre quincenas)
@@ -1069,6 +1070,24 @@ class PlanillaSalariosService
             ->where('estado', 'aprobado')
             ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
             ->get();
+    }
+
+    /** Quita las ausencias injustificadas que caen en un día cubierto por una incapacidad del mismo empleado. */
+    public function sinDiasIncapacitados(\Illuminate\Support\Collection $ausencias): \Illuminate\Support\Collection
+    {
+        if ($ausencias->isEmpty()) return $ausencias;
+        $fechas = $ausencias->map(fn ($a) => Carbon::parse($a->fecha)->toDateString());
+        $inc = Incapacidad::whereIn('empleado_id', $ausencias->pluck('empleado_id')->unique()->values()->all())
+            ->where('fecha_inicio', '<=', $fechas->max())
+            ->where('fecha_fin', '>=', $fechas->min())
+            ->get(['empleado_id', 'fecha_inicio', 'fecha_fin']);
+        if ($inc->isEmpty()) return $ausencias;
+        return $ausencias->reject(function ($a) use ($inc) {
+            $d = Carbon::parse($a->fecha)->toDateString();
+            return $inc->contains(fn ($i) => (int) $i->empleado_id === (int) $a->empleado_id
+                && Carbon::parse($i->fecha_inicio)->toDateString() <= $d
+                && Carbon::parse($i->fecha_fin)->toDateString() >= $d);
+        })->values();
     }
 
     public function getIncapacidades(array $empIds, Carbon $desde, Carbon $hasta): \Illuminate\Support\Collection
