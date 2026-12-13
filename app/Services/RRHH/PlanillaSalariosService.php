@@ -1402,6 +1402,8 @@ class PlanillaSalariosService
     public function compensatoriosRango(array $empIds, Carbon $desde, Carbon $hasta, int $anio, int $mes, int $quincena): \Illuminate\Support\Collection
     {
         if (empty($empIds)) return collect();
+        // Tolerar despliegues donde la tabla aún no se creó
+        if (!\Illuminate\Support\Facades\Schema::connection('rrhh')->hasTable('compensatorios_horas')) return collect();
         $lunIni = $desde->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
         return DB::connection('rrhh')->table('compensatorios_horas')
             ->whereIn('empleado_id', $empIds)->where('estado', 'activo')
