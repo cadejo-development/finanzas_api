@@ -123,6 +123,152 @@ class HorariosController extends RRHHBaseController
     }
 
     /**
+     * GET /rrhh/horarios/resumen-quincena?anio=2026&mes=12&q=1[&sucursal_id=]
+     * Resumen de la quincena según horarios, actualizado hasta hoy:
+     *  - Días laborados: días con turno de trabajo (tipo normal). Sin horario no cuenta.
+     *  - Horas extras: lo que pasa de 44 h en cada semana (lunes a domingo), en orden cronológico;
+     *    la semana se acumula aunque empiece en la quincena anterior.
+     *  - Nocturnidad: horas trabajadas entre 7:00 p. m. y 6:00 a. m.
+     */
+    public function resumenQuincena(Request $request): JsonResponse
+    {
+        $tz   = 'America/El_Salvador';
+        $hoy  = Carbon::now($tz)->startOfDay();
+        $anio = (int) $request->query('anio', $hoy->year);
+        $mes  = (int) $request->query('mes', $hoy->month);
+        $q    = (int) $request->query('q', $hoy->day <= 15 ? 1 : 2);
+        $ini  = Carbon::create($anio, $mes, $q === 1 ? 1 : 16, 0, 0, 0, $tz);
+        $fin  = $q === 1 ? Carbon::create($anio, $mes, 15, 0, 0, 0, $tz) : $ini->copy()->endOfMonth()->startOfDay();
+        if ($ini->gt($hoy)) {
+            return response()->json(['message' => 'Solo se pueden consultar quincenas pasadas o la quincena en curso.'], 422);
+        }
+        $hasta = $fin->lt($hoy) ? $fin->copy() : $hoy->copy();   // se cuenta hasta hoy
+        $desde = $ini->copy()->startOfWeek(Carbon::MONDAY);      // para acumular la semana completa
+        $LIMITE = 44.0;
+
+        $ids = $this->resolverEmpleadosIds($request);
+        $base = [
+            'periodo' => ['anio' => $anio, 'mes' => $mes, 'q' => $q, 'inicio' => $ini->toDateString(), 'fin' => $fin->toDateString(),
+                          'hasta' => $hasta->toDateString(), 'en_curso' => $fin->gte($hoy)],
+            'limite_semanal' => $LIMITE,
+            'sucursales' => $this->getSucursalesParaSelector(),
+        ];
+        if (empty($ids)) return response()->json($base + ['empleados' => [], 'totales' => null]);
+
+        $emps = DB::connection('pgsql')->table('empleados as e')
+            ->leftJoin('cargos as c', 'e.cargo_id', '=', 'c.id')
+            ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
+            ->whereIn('e.id', $ids)->where('e.activo', true)
+            ->orderBy('c.nombre')->orderBy('e.nombres')
+            ->get(['e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'c.nombre as cargo', 's.nombre as sucursal']);
+
+        $turnos = HorarioEmpleado::whereIn('empleado_id', $ids)
+            ->whereBetween('fecha', [$desde->toDateString(), $fin->toDateString()])
+            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin', 'tipo'])
+            ->groupBy('empleado_id');
+
+        // Ausencias injustificadas y días de suspensión: se quita el día y el séptimo de esa semana
+        $rangoQ = [$ini->toDateString(), $hasta->toDateString()];
+        $faltas = [];   // empleado_id => [fecha => 'ausencia'|'suspension']
+        foreach (\App\Models\RRHH\AusenciaInjustificada::whereIn('empleado_id', $ids)->whereBetween('fecha', $rangoQ)->get(['empleado_id', 'fecha']) as $a) {
+            $faltas[$a->empleado_id][substr((string) ($a->fecha instanceof Carbon ? $a->fecha->toDateString() : $a->fecha), 0, 10)] = 'ausencia';
+        }
+        foreach (\App\Models\RRHH\DiaSuspension::with('amonestacion:id,empleado_id')
+            ->whereHas('amonestacion', fn ($q) => $q->whereIn('empleado_id', $ids)->where('estado', 'aprobado')
+                ->where('aplica_suspension', true)->where('invalidada', false))
+            ->whereBetween('fecha', $rangoQ)->get() as $s) {
+            $faltas[$s->amonestacion->empleado_id][substr((string) ($s->fecha instanceof Carbon ? $s->fecha->toDateString() : $s->fecha), 0, 10)] = 'suspension';
+        }
+
+        $min = fn ($h) => ((int) substr($h, 0, 2)) * 60 + (int) substr($h, 3, 2);
+        $nocturnos = function (int $a, int $b): int {       // minutos entre 19:00 y 06:00 (b puede pasar de 1440)
+            $n = 0;
+            foreach ([[0, 360], [1140, 1800], [2580, 2880]] as [$x, $y]) {
+                $n += max(0, min($b, $y) - max($a, $x));
+            }
+            return $n;
+        };
+
+        $filas = [];
+        foreach ($emps as $e) {
+            $porDia = [];   // fecha => [min, noct, programado]
+            foreach ($turnos->get($e->id, collect()) as $t) {
+                if ($t->tipo !== 'normal' || !$t->hora_inicio || !$t->hora_fin) continue;
+                $f = $t->fecha instanceof Carbon ? $t->fecha->toDateString() : substr((string) $t->fecha, 0, 10);
+                $a = $min($t->hora_inicio); $b = $min($t->hora_fin);
+                if ($b <= $a) $b += 1440;
+                $porDia[$f] ??= ['min' => 0, 'noct' => 0];
+                $porDia[$f]['min']  += $b - $a;
+                $porDia[$f]['noct'] += $nocturnos($a, $b);
+            }
+            ksort($porDia);
+            $misFaltas = $faltas[$e->id] ?? [];
+            // El día de ausencia o suspensión no se trabajó: no suma días ni horas
+            foreach (array_keys($misFaltas) as $f) unset($porDia[$f]);
+            $nAus  = count(array_filter($misFaltas, fn ($t) => $t === 'ausencia'));
+            $nSusp = count(array_filter($misFaltas, fn ($t) => $t === 'suspension'));
+            $semFalta = [];
+            foreach (array_keys($misFaltas) as $f) $semFalta[Carbon::parse($f, $tz)->startOfWeek(Carbon::MONDAY)->toDateString()] = true;
+            $nSeptimos = count($semFalta);
+
+            $dias = 0; $prog = 0; $minT = 0; $noct = 0; $extra = 0.0;
+            $semanas = []; $acum = []; // semana => horas acumuladas
+            foreach ($porDia as $f => $d) {
+                $fc = Carbon::parse($f, $tz);
+                $sem = $fc->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+                $dentro = $f >= $ini->toDateString() && $f <= $fin->toDateString();
+                if ($dentro) $prog++;
+                if ($f > $hasta->toDateString()) continue;           // aún no ocurre
+                $h = $d['min'] / 60;
+                $antes = $acum[$sem] ?? 0.0;
+                $acum[$sem] = $antes + $h;
+                $ex = max(0, $acum[$sem] - max($LIMITE, $antes));     // lo que pasa de 44 en este día
+                if (!$dentro) continue;                               // días de la quincena anterior solo suman a la semana
+                $dias++; $minT += $d['min']; $noct += $d['noct']; $extra += $ex;
+                $semanas[$sem] ??= ['inicio' => $sem, 'fin' => $fc->copy()->endOfWeek(Carbon::SUNDAY)->toDateString(), 'horas' => 0, 'extras' => 0];
+                $semanas[$sem]['horas']  = round($acum[$sem], 2);
+                $semanas[$sem]['extras'] = round(($semanas[$sem]['extras'] ?? 0) + $ex, 2);
+            }
+
+            $filas[] = [
+                'id' => $e->id, 'codigo' => $e->codigo,
+                'nombre' => trim($e->nombres . ' ' . $e->apellidos),
+                'cargo' => $e->cargo ?? '', 'sucursal' => $e->sucursal ?? '',
+                'dias_laborados'  => $dias,
+                'dias_programados'=> $prog,
+                'horas'           => round($minT / 60, 2),
+                'nocturnas'       => round($noct / 60, 2),
+                'extras'          => round($extra, 2),
+                'ausencias'       => $nAus,
+                'suspension'      => $nSusp,
+                'septimos'        => $nSeptimos,
+                'dias_descontados'=> $nAus + $nSusp + $nSeptimos,
+                'fechas_faltas'   => $misFaltas,
+                'sin_horario'     => $prog === 0,
+                'semanas'         => array_values($semanas),
+            ];
+        }
+
+        $col = collect($filas);
+        return response()->json($base + [
+            'empleados' => $filas,
+            'totales' => [
+                'personas' => $col->count(),
+                'sin_horario' => $col->where('sin_horario', true)->count(),
+                'dias_laborados' => $col->sum('dias_laborados'),
+                'horas' => round($col->sum('horas'), 2),
+                'nocturnas' => round($col->sum('nocturnas'), 2),
+                'extras' => round($col->sum('extras'), 2),
+                'con_extras' => $col->where('extras', '>', 0)->count(),
+                'ausencias' => $col->sum('ausencias'),
+                'suspension' => $col->sum('suspension'),
+                'septimos' => $col->sum('septimos'),
+                'dias_descontados' => $col->sum('dias_descontados'),
+            ],
+        ]);
+    }
+
+    /**
      * GET /rrhh/horarios/mi-horario
      * Devuelve el horario semanal del empleado autenticado (solo lectura).
      */

@@ -711,6 +711,7 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
     Route::get('horarios/mi-horario',             [HorariosController::class, 'miHorario']);
     Route::get('horarios/empleado/{empleadoId}',  [HorariosController::class, 'empleadoSemana']);
     Route::get('horarios',                        [HorariosController::class, 'index']);
+    Route::get('horarios/resumen-quincena',       [HorariosController::class, 'resumenQuincena']);
     Route::post('horarios/bulk',                  [HorariosController::class, 'bulk']);
     Route::post('horarios/swap',                  [HorariosController::class, 'swap']);
     Route::delete('horarios/{empleadoId}/{fecha}/{parte}', [HorariosController::class, 'destroy']);
