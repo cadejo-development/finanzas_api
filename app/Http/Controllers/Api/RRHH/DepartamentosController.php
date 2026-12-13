@@ -224,6 +224,7 @@ class DepartamentosController extends Controller
             ->leftJoin('cargos as c', 'e.cargo_id', '=', 'c.id')
             ->leftJoin('sucursales as s', 'e.sucursal_id', '=', 's.id')
             ->where('e.activo', false)
+            ->where(fn ($w) => $w->whereNull('e.es_beneficiario')->orWhere('e.es_beneficiario', false))
             ->select(
                 'e.id', 'e.codigo', 'e.nombres', 'e.apellidos',
                 'c.nombre as cargo', 's.nombre as sucursal', 'e.sucursal_id',

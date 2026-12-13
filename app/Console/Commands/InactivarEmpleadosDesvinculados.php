@@ -59,6 +59,7 @@ class InactivarEmpleadosDesvinculados extends Command
             ->get();
 
         if ($pendientes->isEmpty()) {
+            if (!$dryRun) app(\App\Services\RRHH\BeneficiariosService::class)->bajaPorTitularesInactivos('sistema:inactivar-desvinculados');
             $this->info('No hay empleados pendientes de inactivar.');
             return 0;
         }
@@ -122,6 +123,11 @@ class InactivarEmpleadosDesvinculados extends Command
                     'plaza_liberada' => $empleado?->plaza_id,
                 ]);
             }
+        }
+
+        if (!$dryRun) {
+            $bajas = app(\App\Services\RRHH\BeneficiariosService::class)->bajaPorTitularesInactivos('sistema:inactivar-desvinculados');
+            if ($bajas) $this->line("Beneficiarios dados de baja por baja del titular: {$bajas}");
         }
 
         if ($dryRun) {

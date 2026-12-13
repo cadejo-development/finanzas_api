@@ -1015,6 +1015,14 @@ Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh
     Route::get('contrataciones-mes',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'contratacionesMes']);
     Route::post('nuevo-colaborador', [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'store'])->middleware('role:rrhh_admin');
     Route::get('empleados/inactivos',                        [DepartamentosController::class, 'empleadosInactivos']);
+    // ── Beneficiarios (personas con código BRILO que no son empleados) ──
+    Route::get('beneficiarios',                 [\App\Http\Controllers\Api\RRHH\BeneficiariosController::class, 'index']);
+    Route::get('beneficiarios/movimientos',     [\App\Http\Controllers\Api\RRHH\BeneficiariosController::class, 'movimientos']);
+    Route::post('beneficiarios',                [\App\Http\Controllers\Api\RRHH\BeneficiariosController::class, 'store'])->middleware('role:rrhh_admin,rrhh_analista');
+    Route::post('beneficiarios/reclasificar',   [\App\Http\Controllers\Api\RRHH\BeneficiariosController::class, 'reclasificar'])->middleware('role:rrhh_admin,rrhh_analista');
+    Route::put('beneficiarios/{id}',            [\App\Http\Controllers\Api\RRHH\BeneficiariosController::class, 'update'])->middleware('role:rrhh_admin,rrhh_analista');
+    Route::post('beneficiarios/{id}/baja',      [\App\Http\Controllers\Api\RRHH\BeneficiariosController::class, 'baja'])->middleware('role:rrhh_admin,rrhh_analista');
+    Route::post('beneficiarios/{id}/reactivar', [\App\Http\Controllers\Api\RRHH\BeneficiariosController::class, 'reactivar'])->middleware('role:rrhh_admin,rrhh_analista');
 
     // ── Error logs (visible solo para GEN_INF en el frontend) ────────────
     Route::get('error-logs',                                 [\App\Http\Controllers\Api\RRHH\ErrorLogsController::class, 'index']);

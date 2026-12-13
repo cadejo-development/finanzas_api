@@ -1033,7 +1033,8 @@ class ReportesRRHHController extends RRHHBaseController
             ->leftJoin('departamentos as dj', 'dj.jefe_empleado_id', '=', 'e.id')
             ->whereIn('e.id', $ids)
             ->whereIn('e.id', $inactivosIds)
-            ->where('e.activo', false);
+            ->where('e.activo', false)
+            ->where(fn ($w) => $w->whereNull('e.es_beneficiario')->orWhere('e.es_beneficiario', false));
 
         if ($sucursalId) $query->where('e.sucursal_id', (int) $sucursalId);
         if ($deptoId) {

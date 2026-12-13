@@ -80,12 +80,8 @@ class NuevoColaboradorController extends RRHHBaseController
     // ─────────────────────────────────────────────────────────────────────────
     public function siguienteCodigo(): JsonResponse
     {
-        $max = DB::connection('pgsql')
-            ->table('empleados')
-            ->whereRaw("codigo ~ '^[0-9]+$'")
-            ->max(DB::raw('CAST(codigo AS INTEGER)'));
-
-        return response()->json(['siguiente' => ($max ?? 0) + 1]);
+        // Correlativo compartido con beneficiarios (BRILO solo es incremental)
+        return response()->json(['siguiente' => app(\App\Services\RRHH\BeneficiariosService::class)->siguienteCodigo()]);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -94,8 +90,9 @@ class NuevoColaboradorController extends RRHHBaseController
     public function checkCodigo(Request $request): JsonResponse
     {
         $codigo  = trim($request->query('codigo', ''));
-        $exists  = $codigo !== '' && DB::connection('pgsql')
-            ->table('empleados')->where('codigo', $codigo)->exists();
+        $exists  = $codigo !== '' && (DB::connection('pgsql')
+            ->table('empleados')->where('codigo', $codigo)->exists()
+            || app(\App\Services\RRHH\BeneficiariosService::class)->codigoEnUso($codigo));
         return response()->json(['exists' => $exists]);
     }
 
@@ -259,8 +256,9 @@ class NuevoColaboradorController extends RRHHBaseController
             // ── 1. Validaciones de unicidad (antes de abrir transacciones) ─
             $errores = [];
 
-            if (DB::connection('pgsql')->table('empleados')->where('codigo', $data['codigo'])->exists()) {
-                $errores['codigo'] = ['Ya existe un empleado con ese código.'];
+            if (DB::connection('pgsql')->table('empleados')->where('codigo', $data['codigo'])->exists()
+                || app(\App\Services\RRHH\BeneficiariosService::class)->codigoEnUso($data['codigo'])) {
+                $errores['codigo'] = ['Ya existe un empleado o beneficiario con ese código.'];
             }
 
             if (!empty($data['email'])) {
