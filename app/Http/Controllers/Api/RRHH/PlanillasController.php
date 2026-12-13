@@ -1268,6 +1268,9 @@ class PlanillasController extends RRHHBaseController
             }
         }
 
+        $fechaMov = $data['tipo'] === 'pago_vacaciones'
+            ? self::aniversarioEnAnio((int) $data['empleado_id'], (int) $planilla->anio, $planilla->fecha_fin)
+            : null;
         $mov = PlanillaMovimiento::create([
             'planilla_id'  => $id,
             'empleado_id'  => $data['empleado_id'],
@@ -1276,6 +1279,8 @@ class PlanillasController extends RRHHBaseController
             'monto'        => round($montoStore, 2),
             'dias'         => $diasStore,
             'estado'       => 'activo',
+            'fecha_inicio' => $fechaMov,
+            'fecha_fin'    => $fechaMov,
         ]);
 
         $this->ajustarLineaTrasMov($id, $data['empleado_id']);
@@ -2303,6 +2308,18 @@ class PlanillasController extends RRHHBaseController
      * PUT /api/rrhh/planillas/{id}/cerrar
      * Cambia estado a 'cerrada'. Solo desde 'aprobada'.
      */
+    /** Aniversario de ingreso del empleado en el año dado (o la fecha de respaldo si no hay fecha de ingreso). */
+    public static function aniversarioEnAnio(int $empleadoId, int $anio, $respaldo): string
+    {
+        $ing = DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->value('fecha_ingreso');
+        if ($ing) {
+            $i = Carbon::parse($ing);
+            try { return Carbon::create($anio, $i->month, min($i->day, Carbon::create($anio, $i->month, 1)->daysInMonth))->toDateString(); }
+            catch (\Throwable) {}
+        }
+        return Carbon::parse($respaldo ?? now())->toDateString();
+    }
+
     public function cerrar(int $id): JsonResponse
     {
         return $this->captureAndRespond(request(), function () use ($id) {
@@ -2326,8 +2343,10 @@ class PlanillasController extends RRHHBaseController
                 $linea = PlanillaLinea::where('planilla_id', $id)
                     ->where('empleado_id', $mov->empleado_id)
                     ->first();
+                // Pagos de vacaciones agregados a mano pueden no traer fecha: usar el aniversario del año
+                $fechaAniv = $mov->fecha_inicio ?: self::aniversarioEnAnio((int) $mov->empleado_id, (int) $planilla->anio, $planilla->fecha_fin);
                 DB::connection('rrhh')->table('historico_pago_vacaciones')->updateOrInsert(
-                    ['empleado_id' => $mov->empleado_id, 'fecha_aniversario' => $mov->fecha_inicio],
+                    ['empleado_id' => $mov->empleado_id, 'fecha_aniversario' => $fechaAniv],
                     [
                         'planilla_id'  => $id,
                         'salario_base' => $linea?->salario_base ?? 0,
