@@ -35,6 +35,19 @@ class PlazaCodigoService
         return $dpto . $abrev;
     }
 
+    /** Fija: {PREFIJO}{NNN}-{AA}; el correlativo sigue al mayor existente del prefijo. */
+    public function permanente(?int $cargoId, ?int $dptoId, ?string $fecha = null): string
+    {
+        $aa = date('y', $fecha ? strtotime($fecha) : time());
+        $pref = $this->prefijo($cargoId, $dptoId);
+        $max = 0;
+        $codigos = DB::connection('pgsql')->table('plazas')->where('codigo', 'like', $pref . '%')->pluck('codigo');
+        foreach ($codigos as $c) {
+            if (preg_match('/^' . preg_quote($pref, '/') . '(\d{3})-\d{2}$/', $c, $m)) $max = max($max, (int) $m[1]);
+        }
+        return $pref . str_pad($max + 1, 3, '0', STR_PAD_LEFT) . '-' . $aa;
+    }
+
     public function temporal(?int $cargoId, ?int $dptoId, ?string $fecha = null): string
     {
         $aa = date('y', $fecha ? strtotime($fecha) : time());

@@ -218,6 +218,9 @@ class NuevoColaboradorController extends RRHHBaseController
                 'sucursal_id'           => 'nullable|integer',
                 'departamento_id'       => 'nullable|integer',
                 'plaza_id'              => 'nullable|integer',
+                // Plaza nueva explícita (fija o temporal); el tipo de contrato ya no decide la plaza
+                'nueva_plaza_tipo'      => 'nullable|in:permanente,temporal',
+                'nueva_plaza_fin'       => 'nullable|date|required_if:nueva_plaza_tipo,temporal',
                 'es_pensionado'         => 'boolean',
                 // Contratación
                 'tipo_contrato_id'      => 'nullable|integer',
@@ -326,6 +329,14 @@ class NuevoColaboradorController extends RRHHBaseController
             $esTemporal         = $tipoContrato && str_starts_with($tipoContrato->codigo, 'TEMP');
             $tienePeriodoPrueba = ($data['tiene_periodo_prueba'] ?? false) && !$esTemporal;
 
+            // Una plaza = una persona: no se puede ingresar a alguien en una plaza ya ocupada
+            if (!empty($data['plaza_id'])) {
+                $ocupante = DB::connection('pgsql')->table('empleados')
+                    ->where('plaza_id', $data['plaza_id'])->where('activo', true)->value('codigo');
+                if ($ocupante) {
+                    return response()->json(['message' => "La plaza ya está ocupada por el empleado {$ocupante}. Elige una vacante o crea una plaza nueva."], 422);
+                }
+            }
             // ── 2-7. Todo en transacción para evitar registros parciales ───
             [$empleadoId, $cuentaCreada, $bienvenidaMail] = DB::connection('pgsql')->transaction(function () use (
                 $data, $audUsuario, $ahora, $request,
@@ -505,14 +516,13 @@ class NuevoColaboradorController extends RRHHBaseController
                 ]);
             }
 
-            // ── 9. Plaza PLTEMP para contratos temporales (pgsql) ──────────
-            if ($esTemporal && empty($data['plaza_id'])) {
-                // Código TEMP-{PREFIJO}{NNN}-{AA}: correlativo anual de plazas temporales
-                $codigoPlaza = app(\App\Services\RRHH\PlazaCodigoService::class)->temporal(
-                    isset($data['cargo_id']) ? (int) $data['cargo_id'] : null,
-                    isset($data['departamento_id']) ? (int) $data['departamento_id'] : null,
-                    $data['fecha_ingreso']
-                );
+            // ── 9. Plaza nueva SOLO si RRHH la pide (fija o temporal). El contrato no decide la plaza.
+            $nuevaTipo = $data['nueva_plaza_tipo'] ?? null;
+            if ($nuevaTipo && empty($data['plaza_id']) && !empty($data['cargo_id'])) {
+                $svc = app(\App\Services\RRHH\PlazaCodigoService::class);
+                $codigoPlaza = $nuevaTipo === 'temporal'
+                    ? $svc->temporal((int) $data['cargo_id'], isset($data['departamento_id']) ? (int) $data['departamento_id'] : null, $data['fecha_ingreso'])
+                    : $svc->permanente((int) $data['cargo_id'], isset($data['departamento_id']) ? (int) $data['departamento_id'] : null, $data['fecha_ingreso']);
 
                 $plazaId = DB::connection('pgsql')->table('plazas')->insertGetId([
                     'cargo_id'        => $data['cargo_id'] ?? null,
@@ -522,12 +532,11 @@ class NuevoColaboradorController extends RRHHBaseController
                     'puesto'          => $cargoNombre ?? '',
                     'sucursal_unidad' => $sucursalNombre ?? '',
                     'estado'          => 'ocupada',
-                    'tipo_plaza'      => 'temporal',
-                    // Fin de la plaza (presupuesto): por defecto el fin del contrato; se puede ajustar en Puestos
-                    'fecha_fin'       => $data['fecha_fin_contrato'] ?? null,
+                    'tipo_plaza'      => $nuevaTipo,
+                    // Fin de la plaza (presupuesto), independiente del contrato
+                    'fecha_fin'       => $nuevaTipo === 'temporal' ? ($data['nueva_plaza_fin'] ?? null) : null,
                     'fecha_creacion'  => $data['fecha_ingreso'],
                     'fecha_ocupacion' => $data['fecha_ingreso'],
-                    'fecha_liberacion'=> $data['fecha_fin_contrato'] ?? null,
                     'aud_usuario'     => $audUsuario,
                     'created_at'      => $ahora,
                     'updated_at'      => $ahora,
