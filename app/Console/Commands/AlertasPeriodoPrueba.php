@@ -61,7 +61,7 @@ class AlertasPeriodoPrueba extends Command
                 $this->enviarAlertaAdmins(
                     $p,
                     'Periodo de Prueba Vencido Sin Evaluacion',
-                    "El período de prueba ya venció y no tiene evaluación registrada. Se requiere acción inmediata."
+                    "El período de prueba ya venció y no tiene evaluación registrada. Mientras no se registre que pasó el período de prueba, no entra a la planilla de salarios. Se requiere acción inmediata."
                 );
                 $p->update(['alerta_sin_eval_enviada' => true]);
             }

@@ -233,15 +233,30 @@ class HorariosController extends RRHHBaseController
             ->selectRaw('empleado_id, count(distinct fecha) as n')->groupBy('empleado_id')->pluck('n', 'empleado_id');
         $toMins = fn (string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
 
+        // Mismo criterio que la planilla de salarios: prueba aprobada → desde el día siguiente al fin;
+        // prueba sin aprobar → no va en salarios (honorarios); sin prueba → desde su fecha de ingreso.
+        $inicioSal = $svc->inicioEnSalarios(
+            collect($emps)->map(fn ($e) => ['id' => (int) $e->id, 'fecha_ingreso' => $e->fecha_ingreso])->all(),
+            $ini, $fin
+        );
+        $estPrueba = DB::connection('rrhh')->table('periodos_prueba')->whereIn('empleado_id', $ids)
+            ->orderBy('fecha_inicio')->orderBy('id')->get(['empleado_id', 'estado', 'fecha_fin_estimada'])
+            ->keyBy('empleado_id');
+
         $filas = [];
         foreach ($emps as $e) {
             $eid = (int) $e->id;
 
             // Días a pagar (calcularLinea de la planilla)
             $desdeEf = $ini->copy();
-            if ($e->fecha_ingreso && Carbon::parse($e->fecha_ingreso, $tz)->startOfDay()->gt($desdeEf)) {
-                $desdeEf = Carbon::parse($e->fecha_ingreso, $tz)->startOfDay();
+            $fueraSalarios = array_key_exists($eid, $inicioSal) && $inicioSal[$eid] === null;
+            if ($fueraSalarios) {
+                $desdeEf = $fin->copy()->addDay();
+            } elseif (!empty($inicioSal[$eid])) {
+                $desdeEf = Carbon::parse($inicioSal[$eid], $tz)->startOfDay();
             }
+            $pr = $estPrueba[$eid] ?? null;
+            $enPrueba = $pr && $pr->estado === 'en_prueba';
             $diasEfectivos = $desdeEf->gt($fin) ? 0 : min($DIAS_Q, (int) $desdeEf->diffInDays($fin) + 1);
             $noTrab = $svc->calcDiasNoTrabajados($eid, $permisos, $incaps, $vacio, $ausencias, $suspens, $desdeEf, $fin, $septAplic[$eid] ?? []);
             $diasPagar = min($DIAS_Q, max(0, $diasEfectivos - $noTrab));
@@ -312,6 +327,9 @@ class HorariosController extends RRHHBaseController
                 'nombre' => trim($e->nombres . ' ' . $e->apellidos),
                 'cargo' => $e->cargo ?? '', 'sucursal' => $e->sucursal ?? '',
                 'administrativo'   => $administrativo,
+                'en_prueba'        => $enPrueba,
+                'prueba_vence'     => $enPrueba ? substr((string) $pr->fecha_fin_estimada, 0, 10) : null,
+                'inicio_salarios'  => $fueraSalarios ? null : ($inicioSal[$eid] ?? null),
                 'dias_laborados'   => round($diasPagar, 2),        // días a pagar según planilla
                 'dias_turno'       => count($diasTurno),            // días con turno registrado a la fecha
                 'dias_programados' => (int) ($prog[$eid] ?? 0),

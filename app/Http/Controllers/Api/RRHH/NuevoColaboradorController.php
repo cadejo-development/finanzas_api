@@ -491,18 +491,9 @@ class NuevoColaboradorController extends RRHHBaseController
                     'created_at'       => $ahora,
                     'updated_at'       => $ahora,
                 ]);
-                // Después de la prueba: planilla del contrato indefinido
-                if (!empty($data['tipo_planilla_id']) && !empty($data['prueba_fecha_fin'])) {
-                    $inicioSalarios = \Carbon\Carbon::parse($data['prueba_fecha_fin'])->addDay()->toDateString();
-                    DB::connection('pgsql')->table('empleado_tipo_planilla')->insertOrIgnore([
-                        'empleado_id'      => $empleadoId,
-                        'tipo_planilla_id' => $data['tipo_planilla_id'],
-                        'fecha_inicio'     => $inicioSalarios,
-                        'fecha_fin'        => null,
-                        'created_at'       => $ahora,
-                        'updated_at'       => $ahora,
-                    ]);
-                }
+                // El traslado a salarios NO se programa aquí: ocurre solo cuando se registra
+                // que pasó el período de prueba (IngresoPersonalController::actualizarPeriodoPrueba),
+                // desde el día siguiente al fin del contrato por honorarios.
             } elseif (!empty($data['tipo_planilla_id'])) {
                 DB::connection('pgsql')->table('empleado_tipo_planilla')->insertOrIgnore([
                     'empleado_id'      => $empleadoId,

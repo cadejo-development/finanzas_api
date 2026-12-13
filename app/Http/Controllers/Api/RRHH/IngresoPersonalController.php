@@ -536,7 +536,11 @@ class IngresoPersonalController extends RRHHBaseController
                 ->orderBy('id')
                 ->first();
 
-            $fechaInicio = now()->addDay()->toDateString();
+            // El contrato indefinido inicia el día siguiente al fin del contrato por honorarios
+            $finPrueba   = $ingreso->periodoPrueba?->fecha_fin_estimada;
+            $fechaInicio = $finPrueba
+                ? \Carbon\Carbon::parse($finPrueba)->addDay()->toDateString()
+                : now()->addDay()->toDateString();
 
             $contrato = ContratoEmpleado::create([
                 'empleado_id'     => $ingreso->empleado_id,

@@ -542,7 +542,6 @@ class PlanillaSalariosService
         Carbon $fechaFin,
         string $tipoPlanilla = 'salarios'
     ): array {
-        $transicionandoMap = collect();
 
         $fechaInicioStr = $fechaInicio->toDateString();
         $fechaFinStr    = $fechaFin->toDateString();
@@ -601,22 +600,6 @@ class PlanillaSalariosService
 
             $query->whereIn('e.id', $honorariosIds);
         } else {
-            $pruebas = DB::connection('rrhh')
-                ->table('periodos_prueba')
-                ->where('estado', 'en_prueba')
-                ->select('empleado_id', 'fecha_fin_estimada')
-                ->get()
-                ->keyBy('empleado_id');
-
-            $excluirPruebaIds = $pruebas
-                ->filter(fn($p) => $p->fecha_fin_estimada >= $fechaFinStr)
-                ->keys()->toArray();
-
-            $transicionandoMap = $pruebas
-                ->filter(fn($p) => $p->fecha_fin_estimada >= $fechaInicioStr && $p->fecha_fin_estimada < $fechaFinStr)
-                ->mapWithKeys(fn($p) => [
-                    (int) $p->empleado_id => Carbon::parse($p->fecha_fin_estimada)->addDay()->toDateString()
-                ]);
 
             // NULL en fecha_inicio se trata como "desde siempre" para tolerar backfill incompleto
             $query->join('empleado_tipo_planilla as etp', 'etp.empleado_id', '=', 'e.id')
@@ -632,10 +615,6 @@ class PlanillaSalariosService
                         ->orWhere('etp.fecha_fin', '>=', $fechaInicioStr);
                   });
 
-            if (!empty($excluirPruebaIds)) {
-                $query->whereNotIn('e.id', $excluirPruebaIds);
-            }
-
             // Excluir empleados con salario_base = 0 o NULL de planillas de salarios
             $query->where('e.salario_base', '>', 0);
         }
@@ -644,18 +623,77 @@ class PlanillaSalariosService
             $query->where('e.sucursal_id', $sucursalId);
         }
 
-        $empleados = $query->get()->map(function ($r) use ($transicionandoMap) {
-            $r = (array) $r;
-            if (isset($transicionandoMap[(int) $r['id']])) {
-                $r['fecha_ingreso_efectiva'] = $transicionandoMap[(int) $r['id']];
-            }
-            return $r;
-        })->all();
+        $empleados = $query->get()->map(fn ($r) => (array) $r)->all();
+
+        $excluidosPrueba = [];
+        if ($tipoPlanilla !== 'honorarios') {
+            [$empleados, $excluidosPrueba] = $this->aplicarInicioSalarios($empleados, $fechaInicio, $fechaFin);
+        }
 
         return [
-            'empleados'     => $empleados,
-            'desvinculados' => $desvinculados,
+            'empleados'        => $empleados,
+            'desvinculados'    => $desvinculados,
+            'excluidos_prueba' => $excluidosPrueba,
         ];
+    }
+
+    /**
+     * Primer día pagado en la planilla de salarios dentro del período.
+     *  - Con período de prueba: solo si la prueba está APROBADA, desde el día siguiente a su fin
+     *    (los días de prueba se pagan por honorarios). Prueba sin aprobar → no va en salarios.
+     *  - Sin período de prueba: desde su fecha de ingreso.
+     * Devuelve [empleado_id => 'Y-m-d' | null(no va en salarios)]; ausente = quincena completa.
+     */
+    public function inicioEnSalarios(array $empleados, Carbon $fechaInicio, Carbon $fechaFin): array
+    {
+        $ids = array_values(array_unique(array_map(fn ($e) => (int) $e['id'], $empleados)));
+        if (!$ids) return [];
+
+        $pruebas = [];
+        foreach (DB::connection('rrhh')->table('periodos_prueba')->whereIn('empleado_id', $ids)
+            ->orderBy('fecha_inicio')->orderBy('id')
+            ->get(['empleado_id', 'estado', 'fecha_fin_estimada']) as $p) {
+            $pruebas[(int) $p->empleado_id] = $p; // queda la más reciente
+        }
+
+        $ini = $fechaInicio->toDateString();
+        $fin = $fechaFin->toDateString();
+        $mapa = [];
+        foreach ($empleados as $e) {
+            $id = (int) $e['id'];
+            $desde = null;
+            if (isset($pruebas[$id])) {
+                $p = $pruebas[$id];
+                if ($p->estado !== 'aprobado') { $mapa[$id] = null; continue; }
+                if ($p->fecha_fin_estimada) {
+                    $desde = Carbon::parse($p->fecha_fin_estimada)->addDay()->toDateString();
+                }
+            }
+            if ($desde === null && !empty($e['fecha_ingreso'])) {
+                $desde = Carbon::parse($e['fecha_ingreso'])->toDateString();
+            }
+            if ($desde === null) continue;
+            if ($desde > $fin)      $mapa[$id] = null;
+            elseif ($desde > $ini)  $mapa[$id] = $desde;
+        }
+        return $mapa;
+    }
+
+    /** Aplica inicioEnSalarios: devuelve [empleados que van (con fecha_ingreso_efectiva), ids que no van]. */
+    public function aplicarInicioSalarios(array $empleados, Carbon $fechaInicio, Carbon $fechaFin): array
+    {
+        $mapa = $this->inicioEnSalarios($empleados, $fechaInicio, $fechaFin);
+        $van = [];
+        $fuera = [];
+        foreach ($empleados as $e) {
+            $id = (int) $e['id'];
+            if (array_key_exists($id, $mapa)) {
+                if ($mapa[$id] === null) { $fuera[] = $id; continue; }
+                $e['fecha_ingreso_efectiva'] = $mapa[$id];
+            }
+            $van[] = $e;
+        }
+        return [$van, $fuera];
     }
 
     // ─── Snapshot de movimientos ───────────────────────────────────────────────

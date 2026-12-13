@@ -1725,6 +1725,14 @@ class PlanillasController extends RRHHBaseController
 
             $emp = (array) $empRow;
 
+            if ($planilla->tipo_planilla !== 'honorarios') {
+                [$van] = $this->svc->aplicarInicioSalarios([$emp], $fechaInicio, $fechaFin);
+                if (!$van) {
+                    return response()->json(['success' => false, 'message' => 'Este empleado no va en salarios esta quincena: su período de prueba no está aprobado (se paga por honorarios) o aún no inicia en salarios.'], 422);
+                }
+                $emp = $van[0];
+            }
+
             // Empleados con salario 0 no van en planilla de salarios
             if ($planilla->tipo_planilla === 'salarios' && (float) ($emp['salario_base'] ?? 0) === 0.0) {
                 return response()->json(['success' => false, 'message' => 'Este empleado tiene salario base $0 y no puede incluirse en una planilla de salarios.'], 422);
@@ -1843,6 +1851,10 @@ class PlanillasController extends RRHHBaseController
                 if ($empRow) {
                     // Recalcular línea con valores actuales
                     $emp = (array) $empRow;
+                    if ($planilla->tipo_planilla !== 'honorarios') {
+                        [$van] = $this->svc->aplicarInicioSalarios([$emp], $fechaInicio, $fechaFin);
+                        if ($van) $emp = $van[0];
+                    }
                     $ctx = $this->svc->cargarContexto([$empleadoId], $planilla->anio, $planilla->mes, $planilla->quincena, $fechaInicio, $fechaFin);
                     $resultado = $this->svc->calcularLinea($emp, $ctx, $fechaInicio, $fechaFin);
 
@@ -2092,6 +2104,12 @@ class PlanillasController extends RRHHBaseController
                 ->map(fn($r) => (array) $r)
                 ->all();
 
+            // Período de prueba / ingreso: quién va en salarios y desde qué día
+            $excluidosPrueba = [];
+            if ($tipoPlanilla !== 'honorarios') {
+                [$empleadosRows, $excluidosPrueba] = $this->svc->aplicarInicioSalarios($empleadosRows, $fechaInicio, $fechaFin);
+            }
+
             $ctx = $this->svc->cargarContexto($empIds, $planilla->anio, $planilla->mes, $planilla->quincena, $fechaInicio, $fechaFin);
 
             // Mapa de desvinculados (por si alguno fue desvinculado después de generar)
@@ -2220,7 +2238,14 @@ class PlanillasController extends RRHHBaseController
                 throw $e;
             }
 
-            return $this->show($id);
+            $resp = $this->show($id);
+            if (!empty($excluidosPrueba)) {
+                $payload = $resp->getData(true);
+                $payload['excluidos_prueba'] = DB::connection('pgsql')->table('empleados')
+                    ->whereIn('id', $excluidosPrueba)->orderBy('codigo')->pluck('codigo')->all();
+                $resp->setData($payload);
+            }
+            return $resp;
         });
     }
 
