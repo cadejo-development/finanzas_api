@@ -1414,6 +1414,49 @@ class PlanillaSalariosService
             ->orderBy('semana_origen')->get();
     }
 
+    /**
+     * Regla de período de prueba (ingresos desde PRUEBA_HORAS_DIFERIDAS_DESDE):
+     * en prueba se paga por honorarios SIN extras ni nocturnas; esas horas se pagan
+     * como salario en la primera planilla de salarios del empleado.
+     */
+    public const PRUEBA_HORAS_DIFERIDAS_DESDE = '2026-12-01';
+
+    public static function difiereHorasPrueba($fechaIngreso): bool
+    {
+        if (!$fechaIngreso) return false;
+        return substr((string) $fechaIngreso, 0, 10) >= self::PRUEBA_HORAS_DIFERIDAS_DESDE;
+    }
+
+    /**
+     * Para quienes entran por primera vez a salarios (no estuvieron en la planilla de salarios
+     * anterior) y su prueba inició desde el corte: inicio de su prueba (para sumar las horas diferidas).
+     * @return array<int,string> empleado_id => fecha desde
+     */
+    private function desdePruebaDiferida(array $empIds, Carbon $desdeVentana): array
+    {
+        if (empty($empIds)) return [];
+        $pruebas = DB::connection('rrhh')->table('periodos_prueba')
+            ->whereIn('empleado_id', $empIds)
+            ->where('fecha_inicio', '>=', self::PRUEBA_HORAS_DIFERIDAS_DESDE)
+            ->where('fecha_inicio', '<', $desdeVentana->toDateString())
+            ->orderBy('fecha_inicio')->get(['empleado_id', 'fecha_inicio'])
+            ->keyBy('empleado_id');
+        if ($pruebas->isEmpty()) return [];
+
+        // ¿Ya estuvo en alguna planilla de salarios con período antes de esta ventana? Entonces ya se le pagaron.
+        $yaEnSalarios = DB::connection('rrhh')->table('planilla_lineas as l')
+            ->join('planillas as p', 'p.id', '=', 'l.planilla_id')
+            ->whereIn('l.empleado_id', $pruebas->keys()->all())
+            ->where('p.fecha_fin', '<=', $desdeVentana->toDateString())
+            ->pluck('l.empleado_id')->map(fn ($x) => (int) $x)->unique()->all();
+
+        $out = [];
+        foreach ($pruebas as $eid => $pr) {
+            if (!in_array((int) $eid, $yaEnSalarios, true)) $out[(int) $eid] = substr((string) $pr->fecha_inicio, 0, 10);
+        }
+        return $out;
+    }
+
     public function getNocturnidadesMap(array $empIds, int $anioP, int $mesP, int $quincenaP): array
     {
         if (empty($empIds)) return [];
@@ -1428,14 +1471,24 @@ class PlanillaSalariosService
             $hasta = Carbon::create($anioP, $mesP, 15);
         }
 
+        // Horas de prueba diferidas: se suman en la primera planilla de salarios
+        $diferidos = $this->desdePruebaDiferida($empIds, $desde);
+        $desdeMin  = $diferidos ? min(min($diferidos), $desde->toDateString()) : $desde->toDateString();
+
         $horarios = DB::connection('pgsql')
             ->table('horarios_empleado')
             ->whereIn('empleado_id', $empIds)
-            ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
+            ->whereBetween('fecha', [$desdeMin, $hasta->toDateString()])
             ->where('tipo', 'normal')
             ->whereNotNull('hora_inicio')
             ->whereNotNull('hora_fin')
-            ->get(['empleado_id', 'hora_inicio', 'hora_fin']);
+            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin'])
+            ->filter(function ($h) use ($diferidos, $desde) {
+                $f = substr((string) $h->fecha, 0, 10);
+                if ($f >= $desde->toDateString()) return true;
+                $d = $diferidos[(int) $h->empleado_id] ?? null;
+                return $d && $f >= $d;
+            });
 
         $result  = [];
         $toMins  = fn(string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);

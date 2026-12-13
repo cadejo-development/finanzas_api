@@ -267,8 +267,9 @@ class PlanillaSPController extends RRHHBaseController
                     $diasIncapacidad  = min($diasIncapacidadMap[$ing->empleado_id] ?? 0, $diasPeriodo - $diasPermiso);
                     $diasTrabajados   = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
 
-                    $hrsExt = (float) ($horasExtrasNI[$ing->empleado_id] ?? 0);
-                    $hrsNoc = (float) ($nocturnidadesNI[$ing->empleado_id] ?? 0);
+                    $diferir = \App\Services\RRHH\PlanillaSalariosService::difiereHorasPrueba($ing->fecha_ingreso ?? null);
+                    $hrsExt = $diferir ? 0.0 : (float) ($horasExtrasNI[$ing->empleado_id] ?? 0);
+                    $hrsNoc = $diferir ? 0.0 : (float) ($nocturnidadesNI[$ing->empleado_id] ?? 0);
                     $hrsFer = (float) ($feriadasNI[$ing->empleado_id] ?? 0);
                     $montos = $this->calcularMontos($salarioBase, $diasTrabajados, $hrsExt, $hrsNoc, $hrsFer);
 
@@ -750,8 +751,9 @@ class PlanillaSPController extends RRHHBaseController
                         $diasIncapacidad = min($diasIncapacidadMap[$ing->empleado_id] ?? 0, $diasPeriodo - $diasPermiso);
                         $diasTrabajados  = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
 
-                        $hrsExt = (float) ($horasExtrasMapIng[$ing->empleado_id] ?? 0);
-                        $hrsNoc = (float) ($nocturnidadesMapIng[$ing->empleado_id] ?? 0);
+                        $diferir = \App\Services\RRHH\PlanillaSalariosService::difiereHorasPrueba($ing->fecha_ingreso ?? null);
+                        $hrsExt = $diferir ? 0.0 : (float) ($horasExtrasMapIng[$ing->empleado_id] ?? 0);
+                        $hrsNoc = $diferir ? 0.0 : (float) ($nocturnidadesMapIng[$ing->empleado_id] ?? 0);
                         $hrsFer = (float) ($feriadasMapIng[$ing->empleado_id] ?? 0);
                         $montos = $this->calcularMontos($salarioBase, $diasTrabajados, $hrsExt, $hrsNoc, $hrsFer);
 
