@@ -95,12 +95,30 @@ class DesvinculacionesController extends RRHHBaseController
             // Abandono laboral: se reporta cuando la persona ya dejó de presentarse.
             // La fecha efectiva es el último día que se presentó (hoy o antes) y no requiere visto bueno.
             if ($validated['tipo'] === 'abandono') {
-                // Acción de personal: 3 días sin presentarse y sin notificar la causa
-                $limite = now('America/El_Salvador')->subDays(3)->toDateString();
-                if (substr($validated['fecha_efectiva'], 0, 10) > $limite) {
+                $hoy = now('America/El_Salvador')->toDateString();
+                if (substr($validated['fecha_efectiva'], 0, 10) > $hoy) {
                     return response()->json([
                         'success' => false,
-                        'message' => 'El abandono laboral se reporta después de 3 días sin presentarse: el último día que se presentó debe ser a más tardar el ' . \Carbon\Carbon::parse($limite)->format('d/m/Y') . '.',
+                        'message' => 'La fecha es el último día que la persona se presentó: no puede ser posterior a hoy.',
+                    ], 422);
+                }
+                // Respaldo: faltas injustificadas registradas (Art. 50 num. 12 CT): 2 días laborales
+                // consecutivos, o 3 días no consecutivos en un mismo mes calendario. La acción queda
+                // a discreción de la jefatura; el registro de las faltas es su respaldo.
+                $fechas = \App\Models\RRHH\AusenciaInjustificada::where('empleado_id', $validated['empleado_id'])
+                    ->where('fecha', '>=', now('America/El_Salvador')->subDays(62)->toDateString())
+                    ->orderBy('fecha')->pluck('fecha')
+                    ->map(fn ($f) => \Carbon\Carbon::parse($f)->toDateString())->unique()->values();
+                $consecutivas = false;
+                for ($i = 1; $i < $fechas->count(); $i++) {
+                    // Consecutivas en días laborales: se tolera un día de descanso entre ambas
+                    if (\Carbon\Carbon::parse($fechas[$i - 1])->diffInDays(\Carbon\Carbon::parse($fechas[$i])) <= 2) { $consecutivas = true; break; }
+                }
+                $tresEnMes = $fechas->groupBy(fn ($f) => substr($f, 0, 7))->contains(fn ($g) => $g->count() >= 3);
+                if (!$consecutivas && !$tresEnMes) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Para reportar abandono laboral primero registra las faltas injustificadas: 2 días laborales consecutivos, o 3 días en un mismo mes (Art. 50 num. 12 del Código de Trabajo).',
                     ], 422);
                 }
                 $motivoAb = DB::connection('rrhh')->table('motivos_desvinculacion')->where('codigo', 'ABANDONO')->value('id');
