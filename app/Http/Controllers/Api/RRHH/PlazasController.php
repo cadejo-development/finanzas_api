@@ -166,8 +166,11 @@ class PlazasController extends Controller
                     $prob[] = ['k' => 'depto_distinto', 't' => "Plaza en «{$e->plaza_departamento}» y está en «{$e->departamento}» (corrige la plaza o reasígnala; el departamento sigue a la plaza)"];
                 }
                 $finPlaza = $e->plaza_fecha_fin ?: ($tipoPlaza === 'temporal' ? $e->plaza_fecha_liberacion : null);
+                $finPlaza = $finPlaza ? substr((string) $finPlaza, 0, 10) : null;
                 if ($finPlaza && $finPlaza < $hoy) {
-                    $prob[] = ['k' => 'plaza_vencida', 't' => "La plaza venció el {$finPlaza}"];
+                    $prob[] = ['k' => 'plaza_vencida', 't' => "La plaza temporal venció el {$finPlaza}: amplíala o cambia a la persona de plaza"];
+                } elseif ($finPlaza && $finPlaza <= now()->addDays(30)->toDateString()) {
+                    $prob[] = ['k' => 'plaza_por_vencer', 't' => "La plaza temporal vence el {$finPlaza}: amplíala o cambia a la persona de plaza"];
                 }
                 if (count($ocupantes[$e->plaza_id] ?? []) > 1) {
                     $prob[] = ['k' => 'plaza_compartida', 't' => 'Plaza compartida con ' . implode(', ', array_diff($ocupantes[$e->plaza_id], [$e->codigo]))];
