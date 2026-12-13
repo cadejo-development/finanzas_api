@@ -580,6 +580,16 @@ class NuevoColaboradorController extends RRHHBaseController
                 }
             }
 
+            // Historial de la plaza: ingreso con fecha efectiva = fecha de ingreso y usuario responsable
+            $plazaFinal = DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->value('plaza_id');
+            if ($plazaFinal) {
+                app(\App\Services\RRHH\PlazaHistorialService::class)->ocupar(
+                    (int) $plazaFinal, (int) $empleadoId, \Carbon\Carbon::parse($data['fecha_ingreso']), 'ingreso',
+                    'Alta desde Nuevo colaborador'
+                );
+                DB::connection('pgsql')->table('plazas')->where('id', $plazaFinal)->update(['estado' => 'ocupada', 'updated_at' => $ahora]);
+            }
+
             return [$empleadoId, $cuentaCreada, $bienvenidaMail];
 
             }); // fin pgsql transaction
