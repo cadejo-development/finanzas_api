@@ -196,6 +196,9 @@ class SolicitudEmailController extends Controller
 
     private function notificarEmpleado($solicitud, string $tipo, string $estado): void
     {
+        // Despidos: NUNCA se notifica al colaborador por correo; la comunicación la hace RRHH en persona.
+        if ($tipo === 'despido') return;
+
         // Para acciones de jefatura sobre subordinados (amonestacion, despido):
         // - Si aprobado: notificar al empleado afectado
         // - Si rechazado: notificar al jefe que creó el registro (procesado_por_id / jefe_id)
@@ -279,7 +282,7 @@ class SolicitudEmailController extends Controller
                     ? DB::connection('pgsql')->table('users')->where('id', $empleado->user_id)->value('email')
                     : null;
 
-                if ($empleadoEmail) {
+                if ($empleadoEmail && $tipo !== 'despido') {
                     $empleadoNombre = trim($empleado->nombres . ' ' . $empleado->apellidos);
                     $tipoLabel      = $tipo === 'amonestacion' ? 'Amonestación' : 'Despido';
                     $mensaje        = $tipo === 'amonestacion'
