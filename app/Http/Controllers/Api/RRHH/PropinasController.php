@@ -185,6 +185,77 @@ class PropinasController extends RRHHBaseController
         ], 201);
     }
 
+    // ─── Carga masiva de ventas de la quincena (todos los restaurantes) ───────
+
+    /** GET /rrhh/propinas/ventas?anio=&mes=&quincena= */
+    public function ventasQuincena(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'anio' => 'required|integer|min:2024', 'mes' => 'required|integer|min:1|max:12', 'quincena' => 'required|integer|in:1,2',
+        ]);
+        $configs = DB::connection('rrhh')->table('propina_config_sucursal')->get();
+        $sucs = DB::connection('pgsql')->table('sucursales')->whereIn('id', $configs->pluck('sucursal_id'))->pluck('nombre', 'id');
+        $periodos = PropinaPeriodo::where('anio', $v['anio'])->where('mes', $v['mes'])->where('quincena', $v['quincena'])
+            ->get()->keyBy('sucursal_id');
+
+        $filas = $configs->map(function ($c) use ($sucs, $periodos) {
+            $p = $periodos[$c->sucursal_id] ?? null;
+            return [
+                'sucursal_id'               => (int) $c->sucursal_id,
+                'sucursal'                  => $sucs[$c->sucursal_id] ?? ('Sucursal ' . $c->sucursal_id),
+                'fijo'                      => (float) ($c->monto_fijo_mensual ?? 0) > 0,
+                'periodo_id'                => $p?->id,
+                'estado'                    => $p?->estado,
+                'venta_quincena'            => $p?->venta_quincena,
+                'propina_total_recolectada' => $p?->propina_total_recolectada,
+                'propina_repartida'         => $p?->propina_repartida,
+            ];
+        })->sortBy('sucursal')->values();
+
+        return response()->json(['success' => true, 'data' => $filas]);
+    }
+
+    /** POST /rrhh/propinas/ventas  {anio, mes, quincena, filas:[{sucursal_id, venta_quincena, propina_total_recolectada}]} */
+    public function guardarVentasQuincena(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'anio' => 'required|integer|min:2024', 'mes' => 'required|integer|min:1|max:12', 'quincena' => 'required|integer|in:1,2',
+            'filas'                             => 'required|array|min:1',
+            'filas.*.sucursal_id'               => 'required|integer',
+            'filas.*.venta_quincena'            => 'nullable|numeric|min:0',
+            'filas.*.propina_total_recolectada' => 'nullable|numeric|min:0',
+        ]);
+        [$fi, $ff] = $this->rangoQuincena($v['anio'], $v['mes'], $v['quincena']);
+        $configs = DB::connection('rrhh')->table('propina_config_sucursal')->get()->keyBy('sucursal_id');
+
+        $ok = 0; $omitidas = [];
+        foreach ($v['filas'] as $f) {
+            $cfg = $configs[$f['sucursal_id']] ?? null;
+            if (!$cfg) { $omitidas[] = $f['sucursal_id'] . ' (sin configuración de propinas)'; continue; }
+            $fijo = (float) ($cfg->monto_fijo_mensual ?? 0) > 0;
+            if (!$fijo && ($f['venta_quincena'] === null || $f['venta_quincena'] === '')) continue; // fila vacía: no se toca
+
+            $periodo = PropinaPeriodo::firstOrCreate(
+                ['sucursal_id' => $f['sucursal_id'], 'anio' => $v['anio'], 'mes' => $v['mes'], 'quincena' => $v['quincena']],
+                ['fecha_inicio' => $fi, 'fecha_fin' => $ff, 'estado' => 'borrador', 'elaborado_por' => auth()->id(),
+                 'dias_quincena' => $v['quincena'] === 1 ? ($cfg->dias_quincena_1 ?? 15) : ($cfg->dias_quincena_2 ?? 15)]
+            );
+            if (in_array($periodo->estado, ['aprobado', 'integrado'], true)) { $omitidas[] = $f['sucursal_id'] . ' (ya aprobado)'; continue; }
+
+            $periodo->update([
+                'venta_quincena'            => (float) ($f['venta_quincena'] ?? 0),
+                'propina_total_recolectada' => (float) ($f['propina_total_recolectada'] ?? 0),
+            ]);
+            $this->calculator->calcularPeriodo($periodo);
+            $ok++;
+        }
+
+        return response()->json([
+            'success' => true, 'calculados' => $ok, 'omitidas' => $omitidas,
+            'message' => "$ok sucursal(es) guardadas y calculadas." . ($omitidas ? ' Omitidas: ' . implode(', ', $omitidas) . '.' : ''),
+        ]);
+    }
+
     // ─── Ingresar ventas y calcular ───────────────────────────────────────────
 
     public function calcular(Request $request, int $id): JsonResponse

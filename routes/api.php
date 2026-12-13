@@ -956,6 +956,8 @@ Route::prefix('rrhh/propinas')->middleware(['auth:sanctum', 'role:rrhh_admin'])-
     Route::get('sobrantes',                                [PropinasController::class, 'getSobrantes']);
     Route::get('',                                         [PropinasController::class, 'index']);
     Route::post('bulk',                                    [PropinasController::class, 'storeBulk']);
+    Route::get('ventas',                                   [PropinasController::class, 'ventasQuincena']);
+    Route::post('ventas',                                  [PropinasController::class, 'guardarVentasQuincena']);
     Route::post('',                                        [PropinasController::class, 'store']);
     Route::get('{id}',                                     [PropinasController::class, 'show']);
     Route::post('{id}/calcular',                           [PropinasController::class, 'calcular']);
