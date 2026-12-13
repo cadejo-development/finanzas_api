@@ -55,7 +55,7 @@ class PropinaCalculatorService
      * todos los días de incapacidad (privada o ISSS, desde el primer día), ausencias injustificadas
      * (con su séptimo) y suspensiones disciplinarias. Esto es distinto del salario, donde
      * los permisos con goce y los 3 primeros días de incapacidad ISSS sí se pagan.
-     * NO descuenta vacaciones (son licencia pagada).
+     * También descuenta los días de vacaciones (se pagan en salario, pero no se gana propina).
      */
     public function calcDiasNoLaborados(
         int $empleadoId,
@@ -102,6 +102,20 @@ class PropinaCalculatorService
                 // ISSS u otra: todos los días de la incapacidad dentro de la quincena
                 $total += $diasEnQ;
                 $detalle[] = ['tipo' => 'incapacidad_isss', 'dias' => $diasEnQ];
+            }
+        }
+
+        // Vacaciones aprobadas: días dentro de la quincena
+        $vacaciones = \App\Models\RRHH\Vacacion::where('empleado_id', $empleadoId)
+            ->where('estado', 'aprobado')
+            ->where('fecha_inicio', '<=', $hasta->toDateString())
+            ->where('fecha_fin', '>=', $desde->toDateString())
+            ->get();
+        foreach ($vacaciones as $v) {
+            $diasEnQ = $this->diasSolapados(Carbon::parse($v->fecha_inicio), Carbon::parse($v->fecha_fin), $desde, $hasta);
+            if ($diasEnQ > 0) {
+                $total += $diasEnQ;
+                $detalle[] = ['tipo' => 'vacaciones', 'dias' => $diasEnQ];
             }
         }
 
