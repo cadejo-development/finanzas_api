@@ -158,6 +158,8 @@ class HorariosController extends RRHHBaseController
         } else {
             $ids = $this->resolverEmpleadosIds($request);
         }
+        // Nadie se ve (ni gestiona) a sí mismo: las horas del gerente las revisa Gerencia de Operaciones
+        $ids = array_values(array_diff(array_map('intval', $ids), [$this->miEmpleadoId()]));
 
         $base = [
             'vista' => $vista,
@@ -420,6 +422,12 @@ class HorariosController extends RRHHBaseController
         ];
     }
 
+    private function miEmpleadoId(): int
+    {
+        return (int) DB::connection('pgsql')->table('empleados')
+            ->where('user_id', $this->getEffectiveUser()->id)->orderByDesc('activo')->value('id');
+    }
+
     private function idsPermitidosExtras(Request $request): array
     {
         if ($this->esAdminRrhh() || $this->esGerenciaOps()) return [];   // [] = sin restricción
@@ -445,6 +453,9 @@ class HorariosController extends RRHHBaseController
         $tz = 'America/El_Salvador';
         $hoy = Carbon::now($tz)->startOfDay();
         $eid = (int) $v['empleado_id'];
+        if ($eid === $this->miEmpleadoId()) {
+            return response()->json(['message' => 'No puedes gestionar tus propias horas extras; las revisa Gerencia de Operaciones.'], 403);
+        }
         $perm = $this->idsPermitidosExtras($request);
         if ($perm && !in_array($eid, $perm, true)) {
             return response()->json(['message' => 'El colaborador no pertenece a tu equipo.'], 403);
@@ -484,6 +495,9 @@ class HorariosController extends RRHHBaseController
     {
         $c = DB::connection('rrhh')->table('compensatorios_horas')->where('id', $id)->where('estado', 'activo')->first();
         if (!$c) return response()->json(['message' => 'Compensatorio no encontrado.'], 404);
+        if ((int) $c->empleado_id === $this->miEmpleadoId()) {
+            return response()->json(['message' => 'No puedes gestionar tus propias horas extras.'], 403);
+        }
         $perm = $this->idsPermitidosExtras($request);
         if ($perm && !in_array((int) $c->empleado_id, $perm, true)) {
             return response()->json(['message' => 'El colaborador no pertenece a tu equipo.'], 403);
@@ -526,6 +540,9 @@ class HorariosController extends RRHHBaseController
         $ini = Carbon::create($anio, $mes, $q === 1 ? 1 : 16, 0, 0, 0, $tz);
         $fin = $q === 1 ? Carbon::create($anio, $mes, 15, 0, 0, 0, $tz) : $ini->copy()->endOfMonth()->startOfDay();
         $ids = array_map(fn ($i) => (int) $i['empleado_id'], $v['items']);
+        if (in_array($this->miEmpleadoId(), $ids, true)) {
+            return response()->json(['message' => 'No puedes aprobar tus propias horas extras.'], 403);
+        }
         $ext = app(\App\Services\RRHH\PlanillaSalariosService::class)->extrasSemanales($ids, $ini, $fin, $anio, $mes, $q);
         $u = $request->user();
         $n = 0;
