@@ -558,26 +558,14 @@ class IngresoPersonalController extends RRHHBaseController
     }
 
     /**
-     * Día siguiente al último día de honorarios. Prioridad:
-     *  1) fecha de inicio en salarios fijada por RRHH;
-     *  2) cierre de honorarios ya registrado;
-     *  3) fin del período de prueba (+1).
+     * Inicio del contrato indefinido: día siguiente al fin del período de prueba
+     * (el último día de honorarios es el fin de la prueba).
      */
     private function inicioContratoIndefinido(IngresoPersonal $ingreso): \Carbon\Carbon
     {
-        $pp = DB::connection('rrhh')->table('periodos_prueba')->where('empleado_id', $ingreso->empleado_id)
-            ->orderByDesc('fecha_inicio')->orderByDesc('id')->first();
-        if (!empty($pp?->fecha_inicio_salarios)) return \Carbon\Carbon::parse($pp->fecha_inicio_salarios)->startOfDay();
-
-        try {
-            $honId  = DB::connection('pgsql')->table('tipo_planilla')->where('slug', 'honorarios')->value('id');
-            $finHon = $honId ? DB::connection('pgsql')->table('empleado_tipo_planilla')
-                ->where('empleado_id', $ingreso->empleado_id)->where('tipo_planilla_id', $honId)
-                ->whereNotNull('fecha_fin')->orderByDesc('fecha_fin')->value('fecha_fin') : null;
-            if ($finHon) return \Carbon\Carbon::parse($finHon)->addDay()->startOfDay();
-        } catch (\Throwable) {}
-
-        $fin = $pp?->fecha_fin_estimada ?? $ingreso->periodoPrueba?->fecha_fin_estimada;
+        $fin = $ingreso->periodoPrueba?->fecha_fin_estimada
+            ?? DB::connection('rrhh')->table('periodos_prueba')->where('empleado_id', $ingreso->empleado_id)
+                ->orderByDesc('fecha_inicio')->orderByDesc('id')->value('fecha_fin_estimada');
         return $fin ? \Carbon\Carbon::parse($fin)->addDay()->startOfDay() : now()->addDay()->startOfDay();
     }
 
