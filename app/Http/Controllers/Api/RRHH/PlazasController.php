@@ -13,7 +13,7 @@ class PlazasController extends Controller
 
     public function index(Request $request)
     {
-        $q = Plaza::with(['cargo:id,nombre,codigo', 'departamento:id,nombre', 'empleado:id,nombres,apellidos,plaza_id'])
+        $q = Plaza::with(['cargo:id,nombre,codigo', 'departamento:id,nombre', 'empleado' => fn ($e) => $e->where('activo', true)->select('id', 'codigo', 'nombres', 'apellidos', 'plaza_id')])
                   ->withExists(['empleado as ocupada' => fn($q) => $q->where('activo', true)]);
 
         if ($request->has('departamento_id') && $request->departamento_id !== '') {
