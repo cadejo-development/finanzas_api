@@ -20,7 +20,7 @@ class PlanillaAguinaldoService
 
     private function cc(float $v): float
     {
-        return floor($v * 100 + 0.5) / 100;
+        return round($v, 2); // aproximación a dos decimales (misma regla que salarios)
     }
 
     private function getConfig(): array

@@ -41,7 +41,10 @@ class PlanillaSalariosService
     /** Redondear al centavo igual que Excel ROUND() — replica PlanillaCalculatorService::cc(). */
     private function cc(float $value): float
     {
-        return floor($value * 100 + 0.5) / 100;
+        // Aproximación a dos decimales (redondeo aritmético: 0.005 sube), regla única para todo el cálculo.
+        // Reglamento de Recaudación de Cotizaciones al SAP (SSF), art. 38: "aproximación de dos decimales".
+        // round() de PHP corrige el error binario (p. ej. 1.005 → 1.01, 18.125 → 18.13).
+        return round($value, 2);
     }
 
     // ─── Fórmulas atómicas ─────────────────────────────────────────────────────

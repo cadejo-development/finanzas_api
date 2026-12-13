@@ -109,14 +109,14 @@ class PlanillaCalculatorService
     // ─── Cálculos por empleado ───────────────────────────────────────────────
 
     /**
-     * Redondear al centavo más cercano igual que Excel ROUND().
-     * floor(x*100+0.5)/100 evita el quirk de PHP round() que trata valores
-     * como 17.884999...998 (< 17.885) como si fueran exactamente 17.885 y
-     * los redondea hacia arriba. Este método usa el valor IEEE 754 real.
+     * Redondear al centavo: aproximación a dos decimales sobre el valor decimal (no el binario).
      */
     private function cc(float $value): float
     {
-        return floor($value * 100 + 0.5) / 100;
+        // Aproximación a dos decimales (redondeo aritmético: 0.005 sube), regla única para todo el cálculo.
+        // Reglamento de Recaudación de Cotizaciones al SAP (SSF), art. 38: "aproximación de dos decimales".
+        // round() de PHP corrige el error binario (p. ej. 1.005 → 1.01, 18.125 → 18.13).
+        return round($value, 2);
     }
 
     /**
@@ -243,7 +243,7 @@ class PlanillaCalculatorService
         } elseif ($mesBase <= 2038.10) {
             $isrMensual = 60.00 + $this->cc(($mesBase - 895.24) * 0.20);
         } else {
-            $isrMensual = 288.58 + $this->cc(($mesBase - 2038.10) * 0.30);
+            $isrMensual = 288.57 + $this->cc(($mesBase - 2038.10) * 0.30); // D.E. 10/2025: cuota fija $288.57
         }
         return $this->cc($isrMensual - $rentaQ1Paid);
     }
@@ -269,13 +269,9 @@ class PlanillaCalculatorService
                 $porcentaje   = (float) $tramo['porcentaje'] / 100;
                 $sobreExceso  = (float) $tramo['sobre_exceso_de'];
 
-                // ROUNDUP al producto intermedio replica Excel: ROUNDUP((base-exceso)*pct,2)
-                // 0.10_f64 > 0.10 exacto (IEEE 754 redondea arriba), por eso Brilo obtiene
-                // 840.0000000001 para base=359 y ceil da 841. 0.20_f64 < 0.20 (redondea abajo),
-                // por eso Brilo da 950.0 sin extra $0.01. Epsilon solo para tramo 10%.
-                $rawCents  = ($baseGravable - $sobreExceso) * $porcentaje * 100;
-                $epsilon   = ($porcentaje > 0 && $porcentaje <= 0.105) ? 1e-9 : 0.0;
-                $pctAmount = ceil($rawCents + $epsilon) / 100;
+                // Decreto Ejecutivo 10/2025 (tablas de retención): % sobre el exceso + cuota fija,
+                // aproximado a dos decimales con la misma regla que ISSS y AFP.
+                $pctAmount = $this->cc(($baseGravable - $sobreExceso) * $porcentaje);
                 $renta = $cuotaFija + $pctAmount;
                 return $this->cc(max(0, $renta));
             }
