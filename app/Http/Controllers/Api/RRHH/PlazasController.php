@@ -449,6 +449,17 @@ class PlazasController extends Controller
                 'tipo_plaza'      => 'nullable|in:permanente,temporal,interina',
             ]);
 
+            // Temporal ⇔ código TEMP-. Al pasar a temporal se antepone TEMP-; al volver a permanente se quita.
+            if (!empty($data['fecha_fin']) && empty($data['tipo_plaza'])) $data['tipo_plaza'] = 'temporal';
+            $esTemp = ($data['tipo_plaza'] ?? $plaza->tipo_plaza) === 'temporal';
+            $cod = $data['codigo'] ?? $plaza->codigo;
+            if ($esTemp && $cod && !str_starts_with(strtoupper($cod), 'TEMP-')) {
+                $data['codigo'] = substr('TEMP-' . $cod, 0, 30);
+            } elseif (!$esTemp && $cod && str_starts_with(strtoupper($cod), 'TEMP-')) {
+                $data['codigo'] = substr($cod, 5);
+            }
+            if (!$esTemp) $data['fecha_fin'] = null;
+
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';
             $plaza->update($data);
             $plaza->load(['cargo:id,nombre,codigo', 'departamento:id,nombre']);
