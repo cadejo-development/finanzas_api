@@ -27,8 +27,22 @@ class DashboardRRHHController extends RRHHBaseController
         $propioId = null;
         try { $propioId = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
 
-        // Empleados supervisados
-        $totalEmpleados = count($subordinadosIds);
+        // Empleados supervisados (sin usuarios externos EXT-, que no son empleados)
+        $plazasEmp = $subordinadosIds ? DB::connection('pgsql')->table('empleados as e')
+            ->leftJoin('plazas as p', function ($j) {
+                $j->on('p.id', '=', 'e.plaza_id')->where('p.activo', true)
+                  ->whereNotNull('p.codigo')->where('p.codigo', '!=', '');
+            })
+            ->whereIn('e.id', $subordinadosIds)
+            ->where('e.codigo', 'not like', 'EXT-%')
+            ->get(['e.id', 'p.id as plaza_id', 'p.tipo_plaza', 'p.fecha_fin', 'p.codigo as plaza_codigo']) : collect();
+        $totalEmpleados = $plazasEmp->count();
+        $desglosePlazas = ['fijas' => 0, 'temporales' => 0, 'sin_plaza' => 0];
+        foreach ($plazasEmp as $r) {
+            if (!$r->plaza_id) $desglosePlazas['sin_plaza']++;
+            elseif ($r->tipo_plaza === 'temporal' || $r->fecha_fin || str_starts_with((string) $r->plaza_codigo, 'TEMP-')) $desglosePlazas['temporales']++;
+            else $desglosePlazas['fijas']++;
+        }
 
         // Permisos pendientes (incluyendo los donde es aprobador designado)
         // Por aprobar: solo su línea directa
@@ -122,6 +136,7 @@ class DashboardRRHHController extends RRHHBaseController
             'data'    => [
                 'es_admin'               => $this->esAdminRrhh() || $this->esGerenciaOps() || $this->esAnalistaRrhh(),
                 'total_empleados'        => $totalEmpleados,
+                'empleados_por_plaza'    => $desglosePlazas,
                 'permisos_pendientes'    => $permisosPendientes,
                 'vacaciones_pendientes'  => $vacacionesPendientes,
                 'incapacidades_mes'      => $incapacidadesMes,
