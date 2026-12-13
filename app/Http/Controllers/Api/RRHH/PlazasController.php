@@ -199,7 +199,20 @@ class PlazasController extends Controller
         $resumen = [];
         foreach ($conProb as $r) foreach ($r['problemas'] as $pr) $resumen[$pr['k']] = ($resumen[$pr['k']] ?? 0) + 1;
 
+        // Plazas temporales creadas por año (TEMP-…-AA; las antiguas por fecha de creación)
+        $porAnio = [];
+        DB::connection('pgsql')->table('plazas')
+            ->where(fn ($q) => $q->where('tipo_plaza', 'temporal')->orWhere('codigo', 'like', 'TEMP-%'))
+            ->get(['codigo', 'fecha_creacion', 'created_at', 'activo'])
+            ->each(function ($p) use (&$porAnio) {
+                if (preg_match('/^TEMP-.*-(\d{2})$/', (string) $p->codigo, $m)) $a = '20' . $m[1];
+                else $a = substr((string) ($p->fecha_creacion ?: $p->created_at), 0, 4);
+                $porAnio[$a] = ($porAnio[$a] ?? 0) + 1;
+            });
+        krsort($porAnio);
+
         return response()->json([
+            'temporales_por_anio' => $porAnio,
             'total_empleados' => count($rows),
             'correctos'       => count($rows) - count($conProb),
             'con_problemas'   => count($conProb),
@@ -373,6 +386,13 @@ class PlazasController extends Controller
                 'fecha_fin'       => 'nullable|date',
                 'tipo_plaza'      => 'nullable|in:permanente,temporal,interina',
             ]);
+
+            if (!empty($data['fecha_fin']) && empty($data['tipo_plaza'])) $data['tipo_plaza'] = 'temporal';
+
+            if (empty($data['codigo']) && ($data['tipo_plaza'] ?? null) === 'temporal') {
+                $data['codigo'] = app(\App\Services\RRHH\PlazaCodigoService::class)
+                    ->temporal((int) $data['cargo_id'], $data['departamento_id'] ?? null);
+            }
 
             if (empty($data['codigo'])) {
                 $cargo = \App\Models\Cargo::find($data['cargo_id']);

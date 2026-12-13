@@ -505,11 +505,12 @@ class NuevoColaboradorController extends RRHHBaseController
 
             // ── 9. Plaza PLTEMP para contratos temporales (pgsql) ──────────
             if ($esTemporal && empty($data['plaza_id'])) {
-                $mes         = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('m');
-                $anio        = \Carbon\Carbon::parse($data['fecha_ingreso'])->format('y');
-                $base        = 'PLTEMP' . $mes . $anio;
-                $existe      = DB::connection('pgsql')->table('plazas')->where('codigo', 'like', $base . '%')->count();
-                $codigoPlaza = $existe === 0 ? $base : $base . '-' . str_pad($existe + 1, 3, '0', STR_PAD_LEFT);
+                // Código TEMP-{PREFIJO}{NNN}-{AA}: correlativo anual de plazas temporales
+                $codigoPlaza = app(\App\Services\RRHH\PlazaCodigoService::class)->temporal(
+                    isset($data['cargo_id']) ? (int) $data['cargo_id'] : null,
+                    isset($data['departamento_id']) ? (int) $data['departamento_id'] : null,
+                    $data['fecha_ingreso']
+                );
 
                 $plazaId = DB::connection('pgsql')->table('plazas')->insertGetId([
                     'cargo_id'        => $data['cargo_id'] ?? null,
