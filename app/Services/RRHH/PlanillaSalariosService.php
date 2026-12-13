@@ -823,8 +823,9 @@ class PlanillaSalariosService
             ];
         }
 
-        // Pérdida de séptimo (una por semana lunes-domingo con ausencia injustificada)
-        foreach (self::semanasConAusencia($ctx['ausencias']->where('empleado_id', $eid)) as $lunes) {
+        // Pérdida de séptimo (una por semana lunes-domingo con ausencia injustificada o suspensión)
+        foreach (self::semanasConAusencia(collect($ctx['ausencias']->where('empleado_id', $eid)->all())
+            ->concat($ctx['suspensiones']->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)->all())) as $lunes) {
             $rows[] = [
                 'planilla_id'  => $planillaId,
                 'empleado_id'  => $eid,
@@ -1328,8 +1329,10 @@ class PlanillaSalariosService
         foreach ($ausencias->where('empleado_id', $eid) as $a) {
             $total += 1;
         }
-        // Pérdida de séptimo: 1 día por cada semana (lunes a domingo) con ausencia injustificada (Art. 174 CT)
-        $total += count(self::semanasConAusencia($ausencias->where('empleado_id', $eid)));
+        // Pérdida de séptimo: 1 día por cada semana (lunes a domingo) con ausencia injustificada
+        // o suspensión disciplinaria (Art. 174 CT). Ausencia y suspensión en la misma semana = un solo séptimo.
+        $total += count(self::semanasConAusencia(collect($ausencias->where('empleado_id', $eid)->all())
+            ->concat($suspensiones->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)->all())));
 
         $total += $suspensiones
             ->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)
