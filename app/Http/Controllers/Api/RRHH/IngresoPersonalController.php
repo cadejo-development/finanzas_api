@@ -315,6 +315,17 @@ class IngresoPersonalController extends RRHHBaseController
                 'respuestas_evaluacion' => 'nullable|array',
             ]);
 
+            // La evaluación de contratación se habilita 5 días antes del fin de la prueba
+            $finPrueba = $ingreso->periodoPrueba->fecha_fin_estimada;
+            if (in_array($validated['estado'], ['aprobado', 'no_aprobado'], true) && $finPrueba
+                && now()->startOfDay()->lt(\Carbon\Carbon::parse($finPrueba)->startOfDay()->subDays(5))) {
+                $desde = \Carbon\Carbon::parse($finPrueba)->subDays(5)->format('d/m/Y');
+                return response()->json([
+                    'success' => false,
+                    'message' => "La evaluación de contratación se habilita 5 días antes de que venza la prueba (desde el $desde).",
+                ], 422);
+            }
+
             // Validar que si quiere contratar, el puntaje sea >= 7
             if ($validated['estado'] === 'aprobado') {
                 $puntaje = $validated['puntaje_evaluacion'] ?? null;
