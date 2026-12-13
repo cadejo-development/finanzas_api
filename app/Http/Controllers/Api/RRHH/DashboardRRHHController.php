@@ -43,6 +43,17 @@ class DashboardRRHHController extends RRHHBaseController
             elseif ($r->tipo_plaza === 'temporal' || $r->fecha_fin || str_starts_with((string) $r->plaza_codigo, 'TEMP-')) $desglosePlazas['temporales']++;
             else $desglosePlazas['fijas']++;
         }
+        // Vacantes (solo vista de toda la empresa): fijas primero, temporales aparte
+        if ($this->esAdminRrhh() || $this->esAnalistaRrhh()) {
+            $vac = DB::connection('pgsql')->table('plazas as p')
+                ->leftJoin('empleados as e', function ($j) { $j->on('e.plaza_id', '=', 'p.id')->where('e.activo', true); })
+                ->where('p.activo', true)->whereNull('e.id')
+                ->whereNotNull('p.codigo')->where('p.codigo', '!=', '')
+                ->where(fn ($w) => $w->whereNull('p.fecha_fin')->orWhere('p.fecha_fin', '>=', now()->toDateString()))
+                ->get(['p.tipo_plaza', 'p.fecha_fin', 'p.codigo']);
+            $desglosePlazas['vacantes_fijas'] = $vac->filter(fn ($p) => !($p->tipo_plaza === 'temporal' || $p->fecha_fin || str_starts_with((string) $p->codigo, 'TEMP-')))->count();
+            $desglosePlazas['vacantes_temporales'] = $vac->count() - $desglosePlazas['vacantes_fijas'];
+        }
 
         // Permisos pendientes (incluyendo los donde es aprobador designado)
         // Por aprobar: solo su línea directa
