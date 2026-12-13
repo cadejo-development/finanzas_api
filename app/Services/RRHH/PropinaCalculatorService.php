@@ -51,8 +51,10 @@ class PropinaCalculatorService
 
     /**
      * Calcula días no laborados de un empleado en el período de quincena.
-     * Descuenta: permisos sin_goce, incapacidades (privada=total, ISSS=días-3),
-     * ausencias injustificadas, suspensiones disciplinarias.
+     * La propina se gana trabajando: descuenta todos los permisos aprobados (con y sin goce),
+     * todos los días de incapacidad (privada o ISSS, desde el primer día), ausencias injustificadas
+     * (con su séptimo) y suspensiones disciplinarias. Esto es distinto del salario, donde
+     * los permisos con goce y los 3 primeros días de incapacidad ISSS sí se pagan.
      * NO descuenta vacaciones (son licencia pagada).
      */
     public function calcDiasNoLaborados(
@@ -63,7 +65,7 @@ class PropinaCalculatorService
         $total = 0.0;
         $detalle = [];
 
-        // Permisos sin goce
+        // Permisos aprobados (con o sin goce): no trabajó, no gana propina
         $permisos = Permiso::with('tipoPermiso')
             ->where('empleado_id', $empleadoId)
             ->where('estado', 'aprobado')
@@ -71,12 +73,11 @@ class PropinaCalculatorService
             ->get();
 
         foreach ($permisos as $p) {
-            if ($p->tipoPermiso && $p->tipoPermiso->categoria === 'sin_goce') {
-                $dias = (float) ($p->dias ?? ($p->horas_solicitadas ? $p->horas_solicitadas / 8 : 0));
-                if ($dias > 0) {
-                    $total += $dias;
-                    $detalle[] = ['tipo' => 'permiso_sin_goce', 'dias' => $dias, 'fecha' => $p->fecha?->toDateString()];
-                }
+            $dias = (float) ($p->dias ?? ($p->horas_solicitadas ? $p->horas_solicitadas / 8 : 0));
+            if ($dias > 0) {
+                $sinGoce = $p->tipoPermiso && $p->tipoPermiso->categoria === 'sin_goce';
+                $total += $dias;
+                $detalle[] = ['tipo' => $sinGoce ? 'permiso_sin_goce' : 'permiso_con_goce', 'dias' => $dias, 'fecha' => $p->fecha?->toDateString()];
             }
         }
 
@@ -97,12 +98,10 @@ class PropinaCalculatorService
                     $total += $diasEnQ;
                     $detalle[] = ['tipo' => 'incapacidad_privada', 'dias' => $diasEnQ];
                 }
-            } elseif ($inc->tipo_institucion === 'isss') {
-                $diasDesc = max(0, min((int) $inc->dias - 3, $diasEnQ));
-                if ($diasDesc > 0) {
-                    $total += $diasDesc;
-                    $detalle[] = ['tipo' => 'incapacidad_isss', 'dias' => $diasDesc];
-                }
+            } elseif ($diasEnQ > 0) {
+                // ISSS u otra: todos los días de la incapacidad dentro de la quincena
+                $total += $diasEnQ;
+                $detalle[] = ['tipo' => 'incapacidad_isss', 'dias' => $diasEnQ];
             }
         }
 
