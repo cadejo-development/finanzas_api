@@ -133,12 +133,51 @@ class PlazasController extends Controller
                 [$data['empleado_id']]
             );
 
+            // Plaza real que ocupa hoy (si la tiene): se libera en el mismo paso (traslado)
+            $anterior = DB::connection('pgsql')->selectOne(
+                "SELECT p.id, p.codigo, p.cargo_id FROM plazas p
+                 JOIN empleados e ON e.plaza_id = p.id
+                 WHERE e.id = ? AND p.id <> ? AND p.codigo IS NOT NULL AND p.codigo <> ''",
+                [$data['empleado_id'], $id]
+            );
+
             // Sincronizar cargo_id del empleado con el de la plaza (pueden diferir
             // en cargos homónimos como CRG0003/CRG0010 "Gerente de Sucursal").
             DB::connection('pgsql')->statement(
                 "UPDATE empleados SET plaza_id = ?, cargo_id = ?, updated_at = NOW() WHERE id = ?",
                 [$id, $plaza->cargo_id, $data['empleado_id']]
             );
+            try {
+                DB::connection('rrhh')->statement(
+                    "UPDATE empleados SET plaza_id = ?, cargo_id = ?, updated_at = NOW() WHERE id = ?",
+                    [$id, $plaza->cargo_id, $data['empleado_id']]
+                );
+            } catch (\Throwable) {}
+
+            DB::connection('pgsql')->table('plazas')->where('id', $id)
+                ->update(['estado' => 'ocupada', 'updated_at' => now()]);
+
+            $hist = app(\App\Services\RRHH\PlazaHistorialService::class);
+            $hoy  = now();
+            if ($anterior) {
+                // La plaza anterior queda vacante si nadie más activo la ocupa
+                $otros = DB::connection('pgsql')->table('empleados')
+                    ->where('plaza_id', $anterior->id)->where('activo', true)->count();
+                if ($otros === 0) {
+                    DB::connection('pgsql')->table('plazas')->where('id', $anterior->id)
+                        ->update(['estado' => 'vacante', 'updated_at' => now()]);
+                }
+                $motivo = (int) $anterior->cargo_id === (int) $plaza->cargo_id ? 'traslado' : 'cambio_cargo';
+                try {
+                    $hist->liberar((int) $anterior->id, $hoy, $motivo);
+                    $hist->ocupar($id, (int) $data['empleado_id'], $hoy, $motivo);
+                } catch (\Throwable) {}
+            } else {
+                try {
+                    $abierta = \App\Models\RRHH\PlazaHistorial::where('plaza_id', $id)->whereNull('fecha_fin')->exists();
+                    if (!$abierta) $hist->ocupar($id, (int) $data['empleado_id'], $hoy, 'asignacion');
+                } catch (\Throwable) {}
+            }
 
             if ($fantasma) {
                 DB::connection('pgsql')->statement(
@@ -146,7 +185,7 @@ class PlazasController extends Controller
                 );
             }
 
-            return response()->json(['ok' => true]);
+            return response()->json(['ok' => true, 'plaza_anterior' => $anterior->codigo ?? null]);
         });
     }
 
@@ -157,19 +196,17 @@ class PlazasController extends Controller
         // Filtra por nombre de cargo (no cargo_id) para incluir empleados
         // con cargos homónimos (ej: CRG0003 y CRG0010 ambos "Gerente de Sucursal").
         $rows = DB::connection('pgsql')->select("
-            SELECT e.id, e.codigo, e.nombres, e.apellidos
+            SELECT e.id, e.codigo, e.nombres, e.apellidos, pa.codigo AS plaza_actual
             FROM empleados e
             JOIN cargos c ON c.id = e.cargo_id
+            LEFT JOIN plazas pa ON pa.id = e.plaza_id AND pa.activo = true
+                 AND pa.codigo IS NOT NULL AND pa.codigo <> ''
+            LEFT JOIN cargos cpa ON cpa.id = pa.cargo_id
             WHERE e.activo = true
               AND c.nombre = (SELECT nombre FROM cargos WHERE id = ?)
-              AND (e.plaza_id IS NULL
-                   OR NOT EXISTS (
-                       SELECT 1 FROM plazas p
-                       WHERE p.id = e.plaza_id
-                         AND p.activo = true
-                         AND p.codigo IS NOT NULL
-                         AND p.codigo <> ''
-                   ))
+              AND (pa.id IS NULL
+                   -- Ocupa una plaza de otro puesto: se puede trasladar (libera la anterior)
+                   OR cpa.nombre <> c.nombre)
             ORDER BY e.apellidos, e.nombres
         ", [$plaza->cargo_id]);
 
