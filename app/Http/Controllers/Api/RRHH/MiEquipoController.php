@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\RRHH;
 
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -16,23 +17,8 @@ class MiEquipoController extends RRHHBaseController
     /** GET /rrhh/mi-equipo */
     public function index(): JsonResponse
     {
-        $propioId = null;
-        try { $propioId = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
-
-        // El equipo se arma con el organigrama, sin importar el rol (un admin de RRHH que
-        // también es jefe ve SU unidad, no toda la empresa). Toda el área se ve;
-        // solo la línea directa se resuelve.
-        $area  = $propioId ? $this->areaPorJerarquia((int) $propioId) : null;
-        $lin   = $propioId ? $this->lineaPorJerarquia((int) $propioId) : null;
-        if ($area === null) {
-            // No es jefe de ninguna unidad: jefaturas por sucursal (no aplica a RRHH, que ve todo en sus módulos)
-            $esRrhh = $this->esAdminRrhh() || $this->esAnalistaRrhh();
-            $area = $esRrhh ? [] : $this->getSubordinadosIds();
-            $lin  = $esRrhh ? [] : $this->getLineaDirectaIds();
-        }
-        $ids   = array_values(array_diff(array_unique(array_merge($area, $lin ?? [])), [$propioId]));
+        [$ids, $propioId, $lin] = $this->equipo();
         $linea = array_flip($lin ?? []);
-
         $hoy = now()->startOfDay();
         $h   = $hoy->toDateString();
         $rr  = DB::connection('rrhh');
@@ -100,8 +86,10 @@ class MiEquipoController extends RRHHBaseController
         $evalPrueba = $rr->table('periodos_prueba')->whereIn('empleado_id', $ids ?: [0])->where('estado', 'en_prueba')
             ->whereNotNull('fecha_fin_estimada')->where('fecha_fin_estimada', '<=', $hoy->copy()->addDays(5)->toDateString())
             ->orderBy('fecha_fin_estimada')
-            ->get(['id', 'empleado_id', 'fecha_inicio', 'fecha_fin_estimada'])
+            ->get()
             ->map(function ($p) use ($hoy) {
+                unset($p->respuestas_evaluacion, $p->jefe_respuestas);
+                $p->evaluada_jefe = !empty($p->jefe_recomendacion ?? null);
                 $fin = Carbon::parse($p->fecha_fin_estimada)->startOfDay();
                 $p->dias_para_vencer = (int) $hoy->copy()->startOfDay()->diffInDays($fin, false);
                 $p->vencida = $p->dias_para_vencer < 0;
@@ -135,8 +123,8 @@ class MiEquipoController extends RRHHBaseController
                 'disponibles' => $equipo->where('estado_hoy', 'Disponible')->count(),
                 'fuera_hoy'   => $equipo->where('estado_hoy', '!=', 'Disponible')->count(),
                 'por_aprobar' => $permisos->count() + $vacPend->count(),
-                'evaluaciones_prueba' => $evalPrueba->count(),
-                'evaluaciones_vencidas' => $evalPrueba->where('vencida', true)->count(),
+                'evaluaciones_prueba' => $evalPrueba->where('evaluada_jefe', false)->count(),
+                'evaluaciones_vencidas' => $evalPrueba->where('evaluada_jefe', false)->where('vencida', true)->count(),
                 'incapacitados_hoy' => $equipo->where('estado_hoy', 'Incapacidad')->count(),
                 'vacaciones_hoy'    => $equipo->where('estado_hoy', 'Vacaciones')->count(),
             ],
@@ -148,5 +136,72 @@ class MiEquipoController extends RRHHBaseController
             'vacaciones_proximas'  => $conNombre($vacProx),
             'vacaciones_pagadas'   => $conNombre($pagadas),
         ]]);
+    }
+    /** Equipo visible del usuario: [ids, propioId, lineaDirectaIds] */
+    private function equipo(): array
+    {
+        $propioId = null;
+        try { $propioId = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
+
+        // El equipo se arma con el organigrama, sin importar el rol (un admin de RRHH que
+        // también es jefe ve SU unidad, no toda la empresa). Toda el área se ve;
+        // solo la línea directa se resuelve.
+        $area  = $propioId ? $this->areaPorJerarquia((int) $propioId) : null;
+        $lin   = $propioId ? $this->lineaPorJerarquia((int) $propioId) : null;
+        if ($area === null) {
+            // No es jefe de ninguna unidad: jefaturas por sucursal (no aplica a RRHH, que ve todo en sus módulos)
+            $esRrhh = $this->esAdminRrhh() || $this->esAnalistaRrhh();
+            $area = $esRrhh ? [] : $this->getSubordinadosIds();
+            $lin  = $esRrhh ? [] : $this->getLineaDirectaIds();
+        }
+        $ids = array_values(array_diff(array_unique(array_merge($area, $lin ?? [])), [$propioId]));
+        return [$ids, $propioId, $lin];
+    }
+
+    /**
+     * POST /rrhh/mi-equipo/evaluacion-prueba/{periodoId}
+     * El gerente / jefe llena la evaluación de período de prueba (desde 5 días antes del fin).
+     * RRHH luego realiza (o no) la contratación definitiva.
+     */
+    public function evaluarPrueba(Request $request, int $periodoId): JsonResponse
+    {
+        $v = $request->validate([
+            'respuestas'    => 'required|array',
+            'recomendacion' => 'required|in:contratar,no_contratar',
+            'comentarios'   => 'nullable|string|max:2000',
+        ]);
+        $rr = DB::connection('rrhh');
+        $p  = $rr->table('periodos_prueba')->where('id', $periodoId)->first();
+        abort_if(!$p, 404, 'Período de prueba no encontrado.');
+
+        [$ids] = $this->equipo();
+        abort_unless(in_array((int) $p->empleado_id, array_map('intval', $ids), true), 403, 'Esta persona no es de tu equipo.');
+        abort_unless($p->estado === 'en_prueba', 422, 'El período de prueba ya fue resuelto por RRHH.');
+        $desde = Carbon::parse($p->fecha_fin_estimada)->startOfDay()->subDays(5);
+        abort_if(now()->startOfDay()->lt($desde), 422, 'La evaluación se habilita 5 días antes de que venza la prueba (desde el ' . $desde->format('d/m/Y') . ').');
+
+        $criterios = $rr->table('periodos_prueba_criterios')->where('activo', true)->pluck('id')->map(fn($i) => (int) $i)->all();
+        $resp = [];
+        foreach ($criterios as $cid) {
+            abort_unless(array_key_exists($cid, $v['respuestas']) || array_key_exists((string) $cid, $v['respuestas']), 422, 'Responde todas las preguntas de la evaluación.');
+            $resp[$cid] = (bool) ($v['respuestas'][$cid] ?? $v['respuestas'][(string) $cid]);
+        }
+        $puntaje = $criterios ? round(count(array_filter($resp)) / count($criterios) * 10, 1) : 0;
+        abort_if($v['recomendacion'] === 'contratar' && $puntaje < 7, 422, "Para recomendar la contratación el puntaje debe ser 7 o mayor (actual: $puntaje/10).");
+
+        $u = auth()->user();
+        $rr->table('periodos_prueba')->where('id', $periodoId)->update([
+            'jefe_recomendacion'   => $v['recomendacion'],
+            'jefe_respuestas'      => json_encode($resp),
+            'jefe_puntaje'         => $puntaje,
+            'jefe_comentarios'     => $v['comentarios'] ?? null,
+            'jefe_evaluado_por_id' => $u?->id,
+            'jefe_evaluado_por'    => $u?->name ?? $u?->email,
+            'jefe_evaluado_en'     => now(),
+            'updated_at'           => now(),
+        ]);
+
+        return response()->json(['success' => true, 'puntaje' => $puntaje,
+            'message' => 'Evaluación enviada a RRHH. RRHH realizará la contratación definitiva.']);
     }
 }
