@@ -25,6 +25,19 @@ class InactivarEmpleadosDesvinculados extends Command
 
     protected $description = 'Inactiva empleados cuya fecha efectiva de desvinculación ya llegó.';
 
+    /** Regla: ningún empleado inactivo puede mantener una plaza ocupada. */
+    private function barridoInactivosConPlaza(): void
+    {
+        $ids = DB::connection('pgsql')->table('empleados')
+            ->where('activo', false)->whereNotNull('plaza_id')->pluck('id');
+        foreach ($ids as $id) {
+            $fecha = DB::connection('rrhh')->table('desvinculaciones')
+                ->where('empleado_id', (string) $id)->orderByDesc('fecha_efectiva')->value('fecha_efectiva');
+            app(PlazaHistorialService::class)->liberarEmpleado((int) $id, Carbon::parse($fecha ?: now()), 'baja');
+            $this->line("  Plaza liberada de empleado inactivo #{$id}");
+        }
+    }
+
     public function handle(): int
     {
         $hoy    = now()->toDateString();
@@ -57,6 +70,8 @@ class InactivarEmpleadosDesvinculados extends Command
                   ->orWhereNotIn('dv.estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
             })
             ->get();
+
+        if (!$dryRun) $this->barridoInactivosConPlaza();
 
         if ($pendientes->isEmpty()) {
             if (!$dryRun) app(\App\Services\RRHH\BeneficiariosService::class)->bajaPorTitularesInactivos('sistema:inactivar-desvinculados');

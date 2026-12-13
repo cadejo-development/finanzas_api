@@ -42,8 +42,54 @@ class PlazaHistorialService
             'fecha_fin'      => null,
             'motivo_salida'  => null,
             'notas'          => $notas,
-            'aud_usuario'    => Auth::user()?->name ?? 'sistema',
+            'aud_usuario'    => self::usuario(),
         ]);
+    }
+
+    public static function usuario(): string
+    {
+        return Auth::user()?->name ?? 'sistema';
+    }
+
+    /**
+     * Regla: un empleado inactivo no puede mantener una plaza ocupada.
+     * Quita la plaza al empleado, cierra su historial con la fecha efectiva y
+     * deja la plaza vacante si nadie más activo la ocupa.
+     */
+    public function liberarEmpleado(int $empleadoId, Carbon $fechaEfectiva, string $motivo, ?string $notas = null): ?int
+    {
+        $plazaId = \Illuminate\Support\Facades\DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->value('plaza_id');
+        if (!$plazaId) return null;
+
+        $upd = ['plaza_id' => null, 'updated_at' => now()];
+        \Illuminate\Support\Facades\DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->update($upd);
+        try { \Illuminate\Support\Facades\DB::connection('rrhh')->table('empleados')->where('id', $empleadoId)->update($upd); } catch (\Throwable) {}
+
+        $abierto = PlazaHistorial::where('plaza_id', $plazaId)->where('empleado_id', $empleadoId)->whereNull('fecha_fin')->latest('fecha_inicio')->first();
+        if ($abierto) {
+            $this->liberar((int) $plazaId, $fechaEfectiva, $motivo, $notas);
+        }
+
+        $otros = \Illuminate\Support\Facades\DB::connection('pgsql')->table('empleados')->where('plaza_id', $plazaId)->where('activo', true)->count();
+        if ($otros === 0) {
+            \Illuminate\Support\Facades\DB::connection('pgsql')->table('plazas')->where('id', $plazaId)
+                ->update(['estado' => 'vacante', 'updated_at' => now()]);
+        }
+        return (int) $plazaId;
+    }
+
+    /** Bitácora de cambios de la plaza (campo, antes, después, fecha efectiva, usuario). */
+    public function registrarCambio(int $plazaId, string $campo, $antes, $despues, ?Carbon $fecha = null, ?string $notas = null): void
+    {
+        if ((string) $antes === (string) $despues) return;
+        try {
+            \Illuminate\Support\Facades\DB::connection('pgsql')->table('plaza_cambios')->insert([
+                'plaza_id' => $plazaId, 'campo' => $campo,
+                'antes' => $antes === null ? null : (string) $antes, 'despues' => $despues === null ? null : (string) $despues,
+                'fecha_efectiva' => ($fecha ?? now())->toDateString(), 'usuario' => self::usuario(), 'notas' => $notas,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        } catch (\Throwable) {}
     }
 
     /**
@@ -66,12 +112,19 @@ class PlazaHistorialService
             return null;
         }
 
-        $registro->update([
+        $upd = [
             'fecha_fin'     => $fechaFin->toDateString(),
             'motivo_salida' => $motivoSalida,
             'notas'         => $notas ?? $registro->notas,
-            'aud_usuario'   => Auth::user()?->name ?? 'sistema',
-        ]);
+        ];
+        // Quién abrió se conserva en aud_usuario; quién cerró va aparte
+        if (\Illuminate\Support\Facades\Schema::connection('pgsql')->hasColumn('plaza_historial', 'cerrado_por')) {
+            $upd['cerrado_por'] = self::usuario();
+            $upd['cerrado_en']  = now();
+        } else {
+            $upd['aud_usuario'] = self::usuario();
+        }
+        $registro->update($upd);
 
         return $registro->fresh();
     }

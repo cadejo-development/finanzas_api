@@ -184,6 +184,12 @@ class SolicitudEmailController extends Controller
                     ->table('empleados')
                     ->where('id', $desvinculacion->empleado_id)
                     ->update(['activo' => false, 'aud_usuario' => 'sistema:desvinculacion:aprobado', 'updated_at' => now()]);
+                // Regla: inactivo no mantiene plaza (cierra historial con la fecha efectiva)
+                app(\App\Services\RRHH\PlazaHistorialService::class)->liberarEmpleado(
+                    (int) $desvinculacion->empleado_id,
+                    \Carbon\Carbon::parse($desvinculacion->fecha_efectiva),
+                    'despido'
+                );
             }
             // Casos futuros los cubre el cron rrhh:inactivar-desvinculados (ya maneja estado='aprobado').
         } catch (\Throwable $e) {

@@ -205,9 +205,12 @@ class IngresoPersonalController extends RRHHBaseController
                 if ($ingreso->empleado_id) {
                     $empNoShow = \App\Models\RRHH\Empleado::find($ingreso->empleado_id);
                     if ($empNoShow?->plaza_id) {
-                        DB::connection('pgsql')->table('plazas')
-                            ->where('id', $empNoShow->plaza_id)
-                            ->update(['estado' => 'vacante', 'updated_at' => now()]);
+                        // Libera la plaza y cierra su historial (fecha efectiva = día de ingreso)
+                        app(\App\Services\RRHH\PlazaHistorialService::class)->liberarEmpleado(
+                            (int) $empNoShow->id,
+                            \Carbon\Carbon::parse($ingreso->fecha_ingreso ?? now()),
+                            'no_show'
+                        );
                     }
                     $empNoShow?->update([
                         'activo'      => false,

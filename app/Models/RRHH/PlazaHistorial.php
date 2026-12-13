@@ -14,7 +14,7 @@ class PlazaHistorial extends Model
         'plaza_id', 'empleado_id',
         'motivo_entrada', 'fecha_inicio',
         'fecha_fin', 'motivo_salida',
-        'notas', 'aud_usuario',
+        'notas', 'aud_usuario', 'cerrado_por', 'cerrado_en',
     ];
 
     protected $casts = [

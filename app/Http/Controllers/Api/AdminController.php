@@ -227,6 +227,10 @@ class AdminController extends Controller
             'sync_excluido'  => true,
             'updated_at'     => now(),
         ]);
+        // Regla: inactivo no mantiene plaza
+        try {
+            app(\App\Services\RRHH\PlazaHistorialService::class)->liberarEmpleado($id, now(), 'duplicado', 'Registro duplicado inactivado');
+        } catch (\Throwable) {}
 
         return response()->json([
             'message' => "Empleado #{$emp->codigo} marcado como inactivo y excluido del sync.",

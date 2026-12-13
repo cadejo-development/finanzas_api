@@ -282,7 +282,15 @@ class PlazasController extends Controller
                 return response()->json(['message' => 'La plaza ya está ocupada por otro empleado.'], 422);
             }
 
-            $data = $request->validate(['empleado_id' => 'required|integer|exists:pgsql.empleados,id']);
+            $data = $request->validate([
+                'empleado_id'    => 'required|integer|exists:pgsql.empleados,id',
+                'fecha_efectiva' => 'nullable|date|before_or_equal:' . now()->addDays(60)->toDateString(),
+                'notas'          => 'nullable|string|max:500',
+            ]);
+            // Regla: un empleado inactivo no puede ocupar una plaza
+            if (!DB::connection('pgsql')->table('empleados')->where('id', $data['empleado_id'])->value('activo')) {
+                return response()->json(['message' => 'El empleado está inactivo: no puede ocupar una plaza.'], 422);
+            }
 
             // Si el empleado tenía una plaza fantasma (sin código), eliminarla.
             $fantasma = DB::connection('pgsql')->selectOne(
@@ -322,7 +330,8 @@ class PlazasController extends Controller
             self::sincronizarDepartamento((int) $data['empleado_id'], $plaza->departamento_id ? (int) $plaza->departamento_id : null);
 
             $hist = app(\App\Services\RRHH\PlazaHistorialService::class);
-            $hoy  = now();
+            $hoy  = !empty($data['fecha_efectiva']) ? \Carbon\Carbon::parse($data['fecha_efectiva']) : now();
+            $notasMov = $data['notas'] ?? null;
             if ($anterior) {
                 // La plaza anterior queda vacante si nadie más activo la ocupa
                 $otros = DB::connection('pgsql')->table('empleados')
@@ -333,13 +342,13 @@ class PlazasController extends Controller
                 }
                 $motivo = (int) $anterior->cargo_id === (int) $plaza->cargo_id ? 'traslado' : 'cambio_cargo';
                 try {
-                    $hist->liberar((int) $anterior->id, $hoy, $motivo);
-                    $hist->ocupar($id, (int) $data['empleado_id'], $hoy, $motivo);
+                    $hist->liberar((int) $anterior->id, $hoy, $motivo, $notasMov);
+                    $hist->ocupar($id, (int) $data['empleado_id'], $hoy, $motivo, $notasMov);
                 } catch (\Throwable) {}
             } else {
                 try {
                     $abierta = \App\Models\RRHH\PlazaHistorial::where('plaza_id', $id)->whereNull('fecha_fin')->exists();
-                    if (!$abierta) $hist->ocupar($id, (int) $data['empleado_id'], $hoy, 'asignacion');
+                    if (!$abierta) $hist->ocupar($id, (int) $data['empleado_id'], $hoy, 'asignacion', $notasMov);
                 } catch (\Throwable) {}
             }
 
@@ -380,6 +389,11 @@ class PlazasController extends Controller
     public function liberarEmpleado(int $id)
     {
         return $this->captureAndRespond(request(), function () use ($id) {
+            $req = request()->validate([
+                'fecha_efectiva' => 'nullable|date',
+                'motivo'         => 'nullable|string|max:30',
+                'notas'          => 'nullable|string|max:500',
+            ]);
             $emp = DB::connection('pgsql')
                 ->selectOne("SELECT id FROM empleados WHERE plaza_id = ? AND activo = true LIMIT 1", [$id]);
 
@@ -401,7 +415,9 @@ class PlazasController extends Controller
                 );
             } catch (\Throwable) {}
 
-            app(\App\Services\RRHH\PlazaHistorialService::class)->liberar($id, $now, 'traslado');
+            $fechaEf = !empty($req['fecha_efectiva']) ? \Carbon\Carbon::parse($req['fecha_efectiva']) : $now;
+            app(\App\Services\RRHH\PlazaHistorialService::class)->liberar($id, $fechaEf, $req['motivo'] ?? 'traslado', $req['notas'] ?? null);
+            DB::connection('pgsql')->table('plazas')->where('id', $id)->update(['estado' => 'vacante', 'updated_at' => now()]);
 
             return response()->json(['ok' => true]);
         });
@@ -488,8 +504,16 @@ class PlazasController extends Controller
             if (!$esTemp) $data['fecha_fin'] = null;
 
             $dptoAntes = $plaza->departamento_id;
+            $antes = $plaza->only(['departamento_id', 'cargo_id', 'codigo', 'tipo_plaza', 'fecha_fin']);
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';
             $plaza->update($data);
+            $hist = app(\App\Services\RRHH\PlazaHistorialService::class);
+            foreach ($antes as $campo => $valor) {
+                $nuevo = $plaza->$campo;
+                if ($valor instanceof \DateTimeInterface) $valor = $valor->format('Y-m-d');
+                if ($nuevo instanceof \DateTimeInterface) $nuevo = $nuevo->format('Y-m-d');
+                $hist->registrarCambio($plaza->id, $campo, $valor, $nuevo, null, $request->input('notas'));
+            }
 
             // Si la plaza cambió de departamento, su ocupante se mueve con ella
             if ((int) $dptoAntes !== (int) $plaza->departamento_id && $plaza->departamento_id) {
@@ -523,6 +547,7 @@ class PlazasController extends Controller
                 'activo'      => !$plaza->activo,
                 'aud_usuario' => auth()->user()?->name ?? 'sistema',
             ]);
+            app(\App\Services\RRHH\PlazaHistorialService::class)->registrarCambio($plaza->id, 'activo', $plaza->activo ? 'No' : 'Si', $plaza->activo ? 'Si' : 'No');
 
             return response()->json($plaza);
         });
@@ -640,6 +665,7 @@ class PlazasController extends Controller
     public function historial(int $id)
     {
         $plaza = Plaza::findOrFail($id);
+        $ocupanteId = DB::connection('pgsql')->table('empleados')->where('plaza_id', $id)->where('activo', true)->value('id');
 
         $historial = $plaza->historial()
             ->with('empleado:id,nombres,apellidos,codigo')
@@ -657,11 +683,33 @@ class PlazasController extends Controller
                 'fecha_fin'      => $h->fecha_fin?->format('Y-m-d'),
                 'motivo_salida'  => $h->motivo_salida,
                 'notas'          => $h->notas,
+                'registrado_por' => $h->aud_usuario,
+                'cerrado_por'    => $h->cerrado_por ?? null,
+                'registrado_en'  => $h->created_at?->format('Y-m-d H:i'),
                 // actual = sin fecha_fin Y la plaza efectivamente sigue con ese empleado
-                'actual'         => is_null($h->fecha_fin) && $plaza->empleado_id == $h->empleado_id,
+                'actual'         => is_null($h->fecha_fin) && (int) $ocupanteId === (int) $h->empleado_id,
                 // huerfano = sin fecha_fin pero ya no está en la plaza (dato incompleto)
-                'sin_fecha_fin'  => is_null($h->fecha_fin) && $plaza->empleado_id != $h->empleado_id,
+                'sin_fecha_fin'  => is_null($h->fecha_fin) && (int) $ocupanteId !== (int) $h->empleado_id,
             ]);
+
+        $cambios = collect();
+        try {
+            $cambios = DB::connection('pgsql')->table('plaza_cambios')->where('plaza_id', $id)
+                ->orderByDesc('created_at')->get(['campo', 'antes', 'despues', 'fecha_efectiva', 'usuario', 'notas', 'created_at']);
+            $nombre = function ($campo, $v) {
+                if ($v === null || $v === '') return $v;
+                if ($campo === 'departamento_id') return DB::connection('pgsql')->table('departamentos')->where('id', $v)->value('nombre') ?? $v;
+                if ($campo === 'cargo_id') return DB::connection('pgsql')->table('cargos')->where('id', $v)->value('nombre') ?? $v;
+                return $v;
+            };
+            $etiq = ['departamento_id' => 'Departamento', 'cargo_id' => 'Puesto', 'codigo' => 'Código', 'tipo_plaza' => 'Tipo', 'fecha_fin' => 'Fecha fin', 'activo' => 'Activa'];
+            $cambios = $cambios->map(function ($c) use ($nombre, $etiq) {
+                $c->antes = $nombre($c->campo, $c->antes);
+                $c->despues = $nombre($c->campo, $c->despues);
+                $c->campo = $etiq[$c->campo] ?? $c->campo;
+                return $c;
+            });
+        } catch (\Throwable) {}
 
         return response()->json([
             'plaza'    => [
@@ -670,6 +718,7 @@ class PlazasController extends Controller
                 'puesto' => $plaza->puesto,
             ],
             'historial' => $historial,
+            'cambios'   => $cambios,
         ]);
     }
 
