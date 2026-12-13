@@ -722,7 +722,9 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
 
     // ── Bonificaciones (jefe solicita; empleado ve las suyas) ─────────────────
     Route::get('bonificaciones/mis-bonificaciones', [\App\Http\Controllers\Api\RRHH\BonificacionesController::class, 'misBonificaciones']);
-    Route::post('bonificaciones',                   [\App\Http\Controllers\Api\RRHH\BonificacionesController::class, 'store']);
+    // Solo RRHH registra bonificaciones
+    Route::post('bonificaciones',                   [\App\Http\Controllers\Api\RRHH\BonificacionesController::class, 'store'])
+        ->middleware('role:portal_admin,rrhh_admin,rrhh_analista,rrhh_analista_jr,tecnico_planillas');
     Route::get('bonificaciones/tipos',              [\App\Http\Controllers\Api\RRHH\BonificacionesController::class, 'tipos']);
 });
 
