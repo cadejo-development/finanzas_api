@@ -78,7 +78,7 @@ class RepararHistorialPlazas extends Command
 
             if ($dv) {
                 $fechaFin = Carbon::parse($dv->fecha_efectiva);
-                $motivo   = $dv->tipo === 'despido' ? 'despido' : 'renuncia';
+                $motivo   = in_array($dv->tipo, ['despido', 'abandono']) ? $dv->tipo : 'renuncia';
             } else {
                 // Sin desvinculación registrada — usar fecha actual como fallback
                 $fechaFin = now();

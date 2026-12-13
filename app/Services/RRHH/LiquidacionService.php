@@ -44,6 +44,11 @@ class LiquidacionService
             $aplica   = $anios >= 2;
             $indem    = $aplica ? round($base / 30 * 15 * $anios, 2) : 0.0;
             $regla    = 'Prestación por renuncia voluntaria: 15 días por año (tope 2 salarios mínimos; requiere 2 años).';
+        } elseif ($tipo === 'abandono') {
+            $base     = min($salario, 4 * $sm);
+            $aplica   = false;
+            $indem    = 0.0;
+            $regla    = 'Abandono laboral: sin indemnización (Art. 50 causal 12.ª CT) ni prestación por renuncia voluntaria (D.L. 592 exige renuncia formal con preaviso). Los días trabajados se pagan como salario devengado.';
         } else {
             $base     = min($salario, 4 * $sm);
             $aplica   = true;
@@ -67,7 +72,22 @@ class LiquidacionService
         $diasLey   = $anios >= 10 ? 21 : ($anios >= 3 ? 19 : 15);
         $aguinaldo = round($diario * $diasLey * min($diasAgui, 365) / 365, 2);
 
+        // Abandono en periodo de prueba: estaba por honorarios (sin ISSS ni AFP ni prestaciones).
+        // Los días trabajados se pagan en la planilla de honorarios con la retención del 10%.
+        $esHonorarios = DB::connection('pgsql')->table('empleado_tipo_planilla as etp')
+            ->join('tipo_planilla as tp', 'tp.id', '=', 'etp.tipo_planilla_id')
+            ->where('etp.empleado_id', $empleadoId)->where('tp.slug', 'honorarios')
+            ->where(fn ($q) => $q->whereNull('etp.fecha_inicio')->orWhere('etp.fecha_inicio', '<=', $fin->toDateString()))
+            ->where(fn ($q) => $q->whereNull('etp.fecha_fin')->orWhere('etp.fecha_fin', '>=', $fin->toDateString()))
+            ->exists();
+        if ($tipo === 'abandono' && $esHonorarios) {
+            $vacacion = 0.0;
+            $aguinaldo = 0.0;
+            $regla = 'Abandono en periodo de prueba (honorarios): no hay liquidación ni aportaciones. Los días trabajados se pagan en la planilla de honorarios con retención del 10%.';
+        }
+
         return [
+            'es_honorarios'        => $esHonorarios,
             'aplica_indemnizacion' => $aplica,
             'indemnizacion'        => $indem,
             'vacacion'             => $vacacion,

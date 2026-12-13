@@ -92,6 +92,7 @@ class DashboardIndicadoresController extends Controller
                 'personal' => $hFin, 'altas' => $altas, 'bajas' => $bajasMes->count(),
                 'renuncias' => $bajasMes->where('tipo', 'renuncia')->count(),
                 'despidos'  => $bajasMes->where('tipo', 'despido')->count(),
+                'abandonos' => $bajasMes->where('tipo', 'abandono')->count(),
                 'rotacion'  => round($bajasMes->count() / $prom * 100, 1),
                 'dias_ausencia' => $dAus, 'dias_incapacidad' => $dInc, 'dias_permiso_sg' => round($dPer, 1),
                 'ausentismo' => round($perdidos / ($prom * $diasLab) * 100, 2),

@@ -169,6 +169,16 @@ class PlanillaSPController extends RRHHBaseController
 
             $ingresos = $query->get();
 
+            // No cargar a quien salió (renuncia, despido o abandono) antes de iniciar la quincena
+            if ($ingresos->isNotEmpty()) {
+                $salieronAntes = DB::connection('rrhh')->table('desvinculaciones')
+                    ->whereIn('empleado_id', $ingresos->pluck('empleado_id')->map(fn ($v) => (string) $v)->all())
+                    ->whereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado'])
+                    ->where('fecha_efectiva', '<', $fechaInicioQ)
+                    ->pluck('empleado_id')->map(fn ($v) => (int) $v)->all();
+                $ingresos = $ingresos->reject(fn ($i) => in_array((int) $i->empleado_id, $salieronAntes, true))->values();
+            }
+
             if ($ingresos->isEmpty()) {
                 return response()->json([
                     'success' => true,

@@ -119,7 +119,7 @@ class InactivarEmpleadosDesvinculados extends Command
                             ->update(['estado' => 'vacante', 'updated_at' => now()]);
 
                         // Cerrar el registro activo del historial de la plaza
-                        $motivo = $dv->tipo === 'despido' ? 'despido' : 'renuncia';
+                        $motivo = in_array($dv->tipo, ['despido', 'abandono']) ? $dv->tipo : 'renuncia';
                         app(PlazaHistorialService::class)->liberar(
                             $empleado->plaza_id,
                             Carbon::parse($dv->fecha_efectiva),
@@ -129,6 +129,16 @@ class InactivarEmpleadosDesvinculados extends Command
                         $this->line("    Plaza liberada (id={$empleado->plaza_id}) → vacante + historial cerrado");
                     }
                 }
+
+                // Cerrar el periodo de prueba que siga abierto (ya no debe evaluarse)
+                DB::connection('rrhh')->table('periodos_prueba')
+                    ->where('empleado_id', $dv->empleado_id)->where('estado', 'en_prueba')
+                    ->update([
+                        'estado'      => $dv->tipo === 'renuncia' ? 'renuncia' : 'desvinculado',
+                        'comentarios' => $dv->tipo === 'abandono' ? 'Abandono laboral' : ucfirst($dv->tipo),
+                        'aud_usuario' => 'sistema:inactivar-desvinculados',
+                        'updated_at'  => now(),
+                    ]);
 
                 Log::channel('daily')->info('rrhh:inactivar-desvinculados', [
                     'empleado_id'    => $dv->empleado_id,

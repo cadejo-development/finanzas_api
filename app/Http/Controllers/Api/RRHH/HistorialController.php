@@ -216,7 +216,7 @@ class HistorialController extends RRHHBaseController
                 $eventos->push([
                     'id'           => 'desvinculacion-' . $d->id,
                     'tipo'         => 'desvinculacion',
-                    'tipo_label'   => $d->tipo === 'renuncia' ? 'Renuncia' : 'Despido',
+                    'tipo_label'   => ['renuncia' => 'Renuncia', 'abandono' => 'Abandono laboral'][$d->tipo] ?? 'Despido',
                     'empleado_id'  => $d->empleado_id,
                     'descripcion'  => $d->motivo?->nombre ?? 'Desvinculación',
                     'detalle'      => $d->observaciones ?? '',

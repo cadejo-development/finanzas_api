@@ -77,7 +77,7 @@ class DesvinculacionesController extends RRHHBaseController
             $validated = $request->validate([
                 'empleado_id'   => 'required|integer',
                 'motivo_id'     => 'required|exists:rrhh.motivos_desvinculacion,id',
-                'tipo'          => 'required|in:despido,renuncia',
+                'tipo'          => 'required|in:despido,renuncia,abandono',
                 'fecha_efectiva'=> 'required|date',
                 'observaciones' => 'nullable|string|max:1000',
             ]);
@@ -91,6 +91,20 @@ class DesvinculacionesController extends RRHHBaseController
 
             $esRrhh    = $this->esAdminRrhh() || $this->esAnalistaRrhh();
             $esDespido = $validated['tipo'] === 'despido';
+
+            // Abandono laboral: se reporta cuando la persona ya dejó de presentarse.
+            // La fecha efectiva es el último día que se presentó (hoy o antes) y no requiere visto bueno.
+            if ($validated['tipo'] === 'abandono') {
+                $hoy = now('America/El_Salvador')->toDateString();
+                if (substr($validated['fecha_efectiva'], 0, 10) > $hoy) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'En abandono laboral la fecha es el último día que la persona se presentó: no puede ser posterior a hoy.',
+                    ], 422);
+                }
+                $motivoAb = DB::connection('rrhh')->table('motivos_desvinculacion')->where('codigo', 'ABANDONO')->value('id');
+                if ($motivoAb) $validated['motivo_id'] = $motivoAb;
+            }
 
             // Despidos: con al menos un día de anticipación (RRHH puede registrar con otra fecha)
             if ($esDespido && !$esRrhh) {
@@ -155,18 +169,37 @@ class DesvinculacionesController extends RRHHBaseController
                 ], 201);
             }
 
+            $esAbandono = $validated['tipo'] === 'abandono';
+            if ($esAbandono) {
+                $detallesNotif['Tipo'] = 'Abandono laboral';
+                $detallesNotif['Último día que se presentó'] = $detallesNotif['Fecha efectiva'];
+                unset($detallesNotif['Fecha efectiva']);
+                $detallesNotif['Reportado por'] = Auth::user()->name ?? Auth::user()->email;
+
+                // Si estaba en periodo de prueba (honorarios), se cierra: sale de Ingresos y no se evalúa
+                DB::connection('rrhh')->table('periodos_prueba')
+                    ->where('empleado_id', $validated['empleado_id'])->where('estado', 'en_prueba')
+                    ->update(['estado' => 'desvinculado', 'comentarios' => 'Abandono laboral',
+                              'aud_usuario' => Auth::user()->email, 'updated_at' => now()]);
+
+                // Inactivar y liberar plaza de inmediato (la fecha ya pasó)
+                try { \Illuminate\Support\Facades\Artisan::call('rrhh:inactivar-desvinculados'); }
+                catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('Abandono: inactivación diferida al proceso diario', ['error' => $e->getMessage()]); }
+            }
+
             $this->notificarAdminsRrhh(
-                tipo:            'Desvinculación de Personal',
+                tipo:            $esAbandono ? 'Abandono Laboral' : 'Desvinculación de Personal',
                 empleadoNombre:  $empleadoNombreNotif,
                 detalles:        $detallesNotif,
-                rutaFrontend:    'desvinculaciones',
+                rutaFrontend:    $esAbandono ? 'desvinculaciones/abandonos' : 'desvinculaciones',
             );
-            if ($this->esEmpleadoDeRestaurante($validated['empleado_id'])) {
+            // Abandono: solo notificación a Gerencia de Operaciones y RRHH (sin visto bueno)
+            if ($esAbandono || $this->esEmpleadoDeRestaurante($validated['empleado_id'])) {
                 $this->notificarGerenciaOps(
-                    tipo:            'Desvinculación de Personal',
+                    tipo:            $esAbandono ? 'Abandono Laboral' : 'Desvinculación de Personal',
                     empleadoNombre:  $empleadoNombreNotif,
                     detalles:        $detallesNotif,
-                    rutaFrontend:    'desvinculaciones',
+                    rutaFrontend:    $esAbandono ? 'desvinculaciones/abandonos' : 'desvinculaciones',
                 );
             }
 

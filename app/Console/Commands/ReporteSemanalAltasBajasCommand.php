@@ -53,7 +53,7 @@ class ReporteSemanalAltasBajasCommand extends Command
             ->orderBy('fecha_efectiva')
             ->get();
 
-        $tipoLabels = ['renuncia' => 'Renuncia', 'despido' => 'Despido', 'mutuo_acuerdo' => 'Mutuo acuerdo'];
+        $tipoLabels = ['renuncia' => 'Renuncia', 'despido' => 'Despido', 'abandono' => 'Abandono laboral', 'mutuo_acuerdo' => 'Mutuo acuerdo'];
 
         $bajas = $desvinRaw->map(fn ($d) => [
             'fecha'    => $d->fecha_efectiva->format('d/m/Y'),
