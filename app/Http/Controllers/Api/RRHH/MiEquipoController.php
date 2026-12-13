@@ -96,6 +96,18 @@ class MiEquipoController extends RRHHBaseController
         $vacPend = $rr->table('vacaciones')->where($scope)->where('estado', 'pendiente')->orderBy('fecha_inicio')
             ->get(['id', 'empleado_id', 'fecha_inicio', 'fecha_fin', 'dias', 'created_at']);
 
+        // Evaluaciones de período de prueba por informar (se habilitan 5 días antes del fin; vencidas se resaltan)
+        $evalPrueba = $rr->table('periodos_prueba')->whereIn('empleado_id', $ids ?: [0])->where('estado', 'en_prueba')
+            ->whereNotNull('fecha_fin_estimada')->where('fecha_fin_estimada', '<=', $hoy->copy()->addDays(5)->toDateString())
+            ->orderBy('fecha_fin_estimada')
+            ->get(['id', 'empleado_id', 'fecha_inicio', 'fecha_fin_estimada'])
+            ->map(function ($p) use ($hoy) {
+                $fin = Carbon::parse($p->fecha_fin_estimada)->startOfDay();
+                $p->dias_para_vencer = (int) $hoy->copy()->startOfDay()->diffInDays($fin, false);
+                $p->vencida = $p->dias_para_vencer < 0;
+                return $p;
+            });
+
         // Incapacidades vigentes y de los últimos 60 días
         $inc = $rr->table('incapacidades as i')->leftJoin('tipos_incapacidad as t', 't.id', '=', 'i.tipo_incapacidad_id')
             ->whereIn('i.empleado_id', $ids ?: [0])->where('i.fecha_fin', '>=', $hoy->copy()->subDays(60)->toDateString())
@@ -123,12 +135,15 @@ class MiEquipoController extends RRHHBaseController
                 'disponibles' => $equipo->where('estado_hoy', 'Disponible')->count(),
                 'fuera_hoy'   => $equipo->where('estado_hoy', '!=', 'Disponible')->count(),
                 'por_aprobar' => $permisos->count() + $vacPend->count(),
+                'evaluaciones_prueba' => $evalPrueba->count(),
+                'evaluaciones_vencidas' => $evalPrueba->where('vencida', true)->count(),
                 'incapacitados_hoy' => $equipo->where('estado_hoy', 'Incapacidad')->count(),
                 'vacaciones_hoy'    => $equipo->where('estado_hoy', 'Vacaciones')->count(),
             ],
             'equipo'               => $equipo,
             'permisos_pendientes'  => $conNombre($permisos),
             'vacaciones_pendientes'=> $conNombre($vacPend),
+            'evaluaciones_prueba'  => $conNombre($evalPrueba),
             'incapacidades'        => $conNombre($inc),
             'vacaciones_proximas'  => $conNombre($vacProx),
             'vacaciones_pagadas'   => $conNombre($pagadas),
