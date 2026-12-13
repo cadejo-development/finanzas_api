@@ -261,7 +261,7 @@ class PlazasController extends Controller
             LEFT JOIN empleados e ON e.plaza_id = p.id AND e.activo = true
             WHERE p.cargo_id = ? AND p.departamento_id = ? AND p.activo = true AND e.id IS NULL
               AND (p.fecha_fin IS NULL OR p.fecha_fin >= CURRENT_DATE)
-            ORDER BY (p.tipo_plaza = 'temporal' OR p.fecha_fin IS NOT NULL OR p.codigo LIKE 'TEMP-%'), p.codigo
+            ORDER BY (COALESCE(p.tipo_plaza, '') = 'temporal' OR p.fecha_fin IS NOT NULL OR COALESCE(p.codigo, '') LIKE 'TEMP-%'), p.codigo
         ", [$cargoId, $dptoId]);
 
         return response()->json($plazas);
