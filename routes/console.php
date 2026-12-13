@@ -1,6 +1,7 @@
 <?php
 
 use App\Console\Commands\InactivarEmpleadosDesvinculados;
+use App\Console\Commands\CerrarPlazasTemporalesVencidas;
 use App\Console\Commands\AlertasPeriodoPrueba;
 use App\Console\Commands\AlertasVacacionesVencimiento;
 use App\Console\Commands\CerrarAuditoriasVencidas;
@@ -17,6 +18,12 @@ Artisan::command('inspire', function () {
 // Corre cada mañana a las 06:00.
 Schedule::command(InactivarEmpleadosDesvinculados::class)
     ->dailyAt('06:00')
+    ->withoutOverlapping()
+    ->onOneServer();
+
+// Plazas temporales: al pasar su fecha de fin (presupuesto), si están vacantes se inactivan.
+Schedule::command(CerrarPlazasTemporalesVencidas::class)
+    ->dailyAt('06:15')
     ->withoutOverlapping()
     ->onOneServer();
 

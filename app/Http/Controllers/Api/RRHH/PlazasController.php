@@ -56,6 +56,7 @@ class PlazasController extends Controller
             LEFT JOIN empleados e ON e.plaza_id = p.id AND e.activo = true
             WHERE d.sucursal_id = ?
               AND p.activo = true
+              AND (p.fecha_fin IS NULL OR p.fecha_fin >= CURRENT_DATE)
               AND e.id IS NULL
               AND c.id != ?
             ORDER BY c.nombre
@@ -256,6 +257,7 @@ class PlazasController extends Controller
             FROM plazas p
             LEFT JOIN empleados e ON e.plaza_id = p.id AND e.activo = true
             WHERE p.cargo_id = ? AND p.departamento_id = ? AND p.activo = true AND e.id IS NULL
+              AND (p.fecha_fin IS NULL OR p.fecha_fin >= CURRENT_DATE)
             ORDER BY p.codigo
         ", [$cargoId, $dptoId]);
 

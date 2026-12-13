@@ -123,13 +123,15 @@ class NuevoColaboradorController extends RRHHBaseController
             })
             ->leftJoin('cargos as c', 'c.id', '=', 'p.cargo_id')
             ->where('p.activo', true)
+            // Plaza temporal: disponible hasta su fecha de fin
+            ->where(fn ($w) => $w->whereNull('p.fecha_fin')->orWhere('p.fecha_fin', '>=', now()->toDateString()))
             // Estado efectivo: ocupada si el join encuentra un empleado O si p.estado ya dice ocupada
             ->orderByRaw("CASE WHEN e.id IS NOT NULL OR p.estado != 'vacante' THEN 1 ELSE 0 END")
             ->orderBy('c.nombre')
             ->orderBy('p.codigo')
             ->select(
                 'p.id', 'p.codigo', 'p.puesto', 'p.sucursal_unidad',
-                'p.tipo_plaza', 'p.cargo_id',
+                'p.tipo_plaza', 'p.cargo_id', 'p.fecha_fin',
                 'c.nombre as cargo_nombre',
                 DB::raw("CASE WHEN e.id IS NOT NULL THEN 'ocupada' ELSE p.estado END AS estado"),
                 DB::raw("TRIM(COALESCE(e.nombres,'') || ' ' || COALESCE(e.apellidos,'')) AS ocupante_nombre")
@@ -521,6 +523,8 @@ class NuevoColaboradorController extends RRHHBaseController
                     'sucursal_unidad' => $sucursalNombre ?? '',
                     'estado'          => 'ocupada',
                     'tipo_plaza'      => 'temporal',
+                    // Fin de la plaza (presupuesto): por defecto el fin del contrato; se puede ajustar en Puestos
+                    'fecha_fin'       => $data['fecha_fin_contrato'] ?? null,
                     'fecha_creacion'  => $data['fecha_ingreso'],
                     'fecha_ocupacion' => $data['fecha_ingreso'],
                     'fecha_liberacion'=> $data['fecha_fin_contrato'] ?? null,
