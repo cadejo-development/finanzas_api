@@ -164,12 +164,6 @@ class PlazasController extends Controller
                 if ($e->plaza_dpto_id && $e->dpto_id && (int) $e->plaza_dpto_id !== (int) $e->dpto_id) {
                     $prob[] = ['k' => 'depto_distinto', 't' => "Plaza en «{$e->plaza_departamento}» y está en «{$e->departamento}» (corrige la plaza o reasígnala; el departamento sigue a la plaza)"];
                 }
-                if ($contratoTipo === 'temporal' && $tipoPlaza !== 'temporal') {
-                    $prob[] = ['k' => 'temporal_en_fija', 't' => 'Contrato temporal en plaza permanente'];
-                }
-                if ($contratoTipo === 'permanente' && $tipoPlaza === 'temporal') {
-                    $prob[] = ['k' => 'fijo_en_temporal', 't' => 'Contrato permanente en plaza temporal'];
-                }
                 $finPlaza = $e->plaza_fecha_fin ?: ($tipoPlaza === 'temporal' ? $e->plaza_fecha_liberacion : null);
                 if ($finPlaza && $finPlaza < $hoy) {
                     $prob[] = ['k' => 'plaza_vencida', 't' => "La plaza venció el {$finPlaza}"];
@@ -177,10 +171,6 @@ class PlazasController extends Controller
                 if (count($ocupantes[$e->plaza_id] ?? []) > 1) {
                     $prob[] = ['k' => 'plaza_compartida', 't' => 'Plaza compartida con ' . implode(', ', array_diff($ocupantes[$e->plaza_id], [$e->codigo]))];
                 }
-            }
-            // Sin contrato en el portal (personal antiguo): se asume permanente y no se marca como diferencia
-            if ($ct && $esTemporal && $ct->fecha_fin && $ct->fecha_fin < $hoy) {
-                $prob[] = ['k' => 'contrato_vencido', 't' => "Contrato temporal vencido el {$ct->fecha_fin}"];
             }
 
             $rows[] = [
