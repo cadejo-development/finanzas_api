@@ -35,10 +35,11 @@ class IngresoPersonalController extends RRHHBaseController
         // Adjuntar estado del perfil del cargo (cross-DB: pgsql)
         $empleadoIds = $ingresos->pluck('empleado_id')->unique()->filter()->values()->all();
         if (!empty($empleadoIds)) {
-            $cargoPorEmpleado = DB::connection('pgsql')
+            $empPg = DB::connection('pgsql')
                 ->table('empleados')
                 ->whereIn('id', $empleadoIds)
-                ->pluck('cargo_id', 'id');
+                ->get(['id', 'cargo_id', 'codigo'])->keyBy('id');
+            $cargoPorEmpleado = $empPg->map(fn($e) => $e->cargo_id);
 
             $cargoIds = $cargoPorEmpleado->unique()->filter()->values()->all();
             $perfilPorCargo = DB::connection('pgsql')
@@ -47,7 +48,8 @@ class IngresoPersonalController extends RRHHBaseController
                 ->get(['id', 'funciones', 'horario'])
                 ->keyBy('id');
 
-            $ingresos = $ingresos->map(function ($ing) use ($cargoPorEmpleado, $perfilPorCargo) {
+            $ingresos = $ingresos->map(function ($ing) use ($cargoPorEmpleado, $perfilPorCargo, $empPg) {
+                $ing->empleado_codigo     = $empPg->get($ing->empleado_id)?->codigo;
                 $cargoId = $cargoPorEmpleado->get($ing->empleado_id);
                 $cargo   = $cargoId ? $perfilPorCargo->get($cargoId) : null;
                 $ing->cargo_id            = $cargoId;
