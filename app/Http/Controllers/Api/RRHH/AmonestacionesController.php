@@ -75,7 +75,8 @@ class AmonestacionesController extends RRHHBaseController
             $aplica = $validated['aplica_suspension'] ?? false;
 
             $esRestaurante = $this->esEmpleadoDeRestaurante($validated['empleado_id']);
-            $estadoInicial = $esRestaurante ? 'pendiente_gerencia_ops' : 'pendiente_rrhh';
+            // Las amonestaciones no requieren autorización de Operaciones: van directo a RRHH
+            $estadoInicial = 'pendiente_rrhh';
 
             $amonestacion = Amonestacion::create([
                 'empleado_id'        => $validated['empleado_id'],
@@ -303,7 +304,7 @@ class AmonestacionesController extends RRHHBaseController
             }
 
             // RRHH Admin: pendiente_rrhh → aprobado
-            if ($this->esAdminRrhh() && $amonestacion->estado === 'pendiente_rrhh') {
+            if ($this->esAdminRrhh() && in_array($amonestacion->estado, ['pendiente_rrhh', 'pendiente_gerencia_ops'], true)) {
                 $amonestacion->update([
                     'estado'          => 'aprobado',
                     'aprobado_por_id' => Auth::user()->id,
@@ -346,7 +347,7 @@ class AmonestacionesController extends RRHHBaseController
 
             $puedeRechazar =
                 ($this->esGerenciaOps() && $amonestacion->estado === 'pendiente_gerencia_ops') ||
-                ($this->esAdminRrhh()   && $amonestacion->estado === 'pendiente_rrhh');
+                ($this->esAdminRrhh()   && in_array($amonestacion->estado, ['pendiente_rrhh', 'pendiente_gerencia_ops'], true));
 
             if (!$puedeRechazar) {
                 return response()->json([

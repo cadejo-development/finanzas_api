@@ -1,0 +1,75 @@
+<?php
+
+namespace App\Services\RRHH;
+
+use App\Mail\RRHH\AccionPersonalNotificacion;
+use App\Models\RRHH\Desvinculacion;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+
+/**
+ * Avisos al resolver (aprobar/rechazar) un despido que requería el visto bueno
+ * de Gerencia de Operaciones. Se usa desde el portal y desde el enlace del correo.
+ *  - Aprobado  → RRHH (para hacer el proceso de desvinculación) y el jefe que lo ingresó.
+ *  - Rechazado → el jefe que lo ingresó.
+ * Al colaborador no se le avisa aquí: eso lo hace RRHH al procesar la desvinculación.
+ */
+class DespidoNotificador
+{
+    private const RRHH_SYSTEM_ID = 5;
+
+    public static function resolucion(Desvinculacion $d, bool $aprobado, ?string $motivo, string $resueltoPor): void
+    {
+        try {
+            $d->loadMissing('motivo');
+            $base    = rtrim(config('app.frontend_rrhh_url', 'https://www.talentohumano.cervezacadejo.com'), '/');
+            $link    = "{$base}/desvinculaciones/despidos?ver={$d->id}";
+            $empNom  = $d->empleado_nombre ?: "Empleado #{$d->empleado_id}";
+            $detalles = [
+                'Cargo'          => $d->cargo_nombre ?? '—',
+                'Sucursal'       => $d->sucursal_nombre ?? '—',
+                'Fecha efectiva' => optional($d->fecha_efectiva)->format('d/m/Y') ?? '—',
+                'Causal'         => $d->motivo?->nombre ?? '—',
+                ($aprobado ? 'Autorizado por' : 'Rechazado por') => $resueltoPor,
+            ];
+            if (!$aprobado && $motivo) $detalles['Motivo del rechazo'] = $motivo;
+
+            $pg = DB::connection('pgsql');
+            $destinos = collect();
+
+            if ($aprobado) {
+                $destinos = $pg->table('role_user as ru')
+                    ->join('roles as r', 'r.id', '=', 'ru.role_id')
+                    ->join('users as u', 'u.id', '=', 'ru.user_id')
+                    ->where('r.codigo', 'rrhh_admin')->where('r.system_id', self::RRHH_SYSTEM_ID)
+                    ->whereNotNull('u.email')->where('u.recibe_notif_rrhh', true)
+                    ->whereNotIn('u.email', ['david@cervezacadejo.com', 'juanlopez@cervezacadejo.com'])
+                    ->get(['u.name', 'u.email'])
+                    ->map(fn ($u) => ['nombre' => $u->name, 'email' => $u->email, 'tipo' => 'Despido autorizado por Gerencia de Operaciones — procede la desvinculación']);
+            }
+
+            $jefe = $d->procesado_por_id ? $pg->table('empleados')->where('id', $d->procesado_por_id)->first() : null;
+            $jefeEmail = $jefe?->user_id ? $pg->table('users')->where('id', $jefe->user_id)->value('email') : null;
+            if ($jefeEmail) {
+                $destinos->push([
+                    'nombre' => trim($jefe->nombres . ' ' . $jefe->apellidos),
+                    'email'  => $jefeEmail,
+                    'tipo'   => $aprobado ? 'Despido autorizado — pasa a RRHH' : 'Despido rechazado por Gerencia de Operaciones',
+                ]);
+            }
+
+            foreach ($destinos->unique('email') as $dest) {
+                Mail::to($dest['email'])->send(new AccionPersonalNotificacion(
+                    tipo:             $dest['tipo'],
+                    empleadoNombre:   $empNom,
+                    supervisorNombre: $dest['nombre'],
+                    detalles:         $detalles,
+                    linkUrl:          $link,
+                ));
+            }
+        } catch (\Throwable $e) {
+            Log::warning('RRHH: Error notificando resolución de despido', ['id' => $d->id, 'error' => $e->getMessage()]);
+        }
+    }
+}

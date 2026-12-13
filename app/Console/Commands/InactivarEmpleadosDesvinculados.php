@@ -54,7 +54,7 @@ class InactivarEmpleadosDesvinculados extends Command
             ->whereIn('dv.empleado_id', $activosIds)
             ->where(function ($q) {
                 $q->whereNull('dv.estado')
-                  ->orWhereNotIn('dv.estado', ['pendiente_gerencia_ops', 'retractada']);
+                  ->orWhereNotIn('dv.estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
             })
             ->get();
 

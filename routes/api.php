@@ -647,6 +647,7 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:jefatura,portal_admin,r
     Route::post('desvinculaciones',                 [DesvinculacionesController::class, 'store']);
     Route::get('desvinculaciones/{id}',             [DesvinculacionesController::class, 'show']);
     Route::put('desvinculaciones/{id}',             [DesvinculacionesController::class, 'update']);
+    Route::patch('desvinculaciones/{id}/resolver',  [DesvinculacionesController::class, 'resolver']);
     Route::delete('desvinculaciones/{id}',          [DesvinculacionesController::class, 'destroy']);
     Route::get('desvinculaciones/{id}/descargar',   [DesvinculacionesController::class, 'descargar']);
     // Liquidación al retiro: solo nómina (admin RRHH y técnico de planillas)

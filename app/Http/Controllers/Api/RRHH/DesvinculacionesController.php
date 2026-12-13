@@ -22,6 +22,17 @@ class DesvinculacionesController extends RRHHBaseController
         // por lo que no se puede filtrar por getSubordinadosIds() (solo activos).
         if ($this->esAdminRrhh() || $this->esAnalistaRrhh()) {
             $query = Desvinculacion::with('motivo')->orderByDesc('id');
+        } elseif ($this->esGerenciaOps()) {
+            // Gerencia de Operaciones: ve las de restaurantes (para dar el visto bueno) y las suyas
+            $propio = null;
+            try { $propio = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
+            $query = Desvinculacion::with('motivo')
+                ->where(function ($q) use ($propio) {
+                    $q->where('sucursal_nombre', 'like', 'RESTAURANTE%')
+                      ->orWhere('estado', 'pendiente_gerencia_ops');
+                    if ($propio) $q->orWhere('procesado_por_id', $propio);
+                })
+                ->orderByDesc('id');
         } else {
             // Jefatura: solo ve las que él procesó
             try {
@@ -78,6 +89,24 @@ class DesvinculacionesController extends RRHHBaseController
                 ], 403);
             }
 
+            $esRrhh    = $this->esAdminRrhh() || $this->esAnalistaRrhh();
+            $esDespido = $validated['tipo'] === 'despido';
+
+            // Despidos: con al menos un día de anticipación (RRHH puede registrar con otra fecha)
+            if ($esDespido && !$esRrhh) {
+                $manana = now('America/El_Salvador')->addDay()->toDateString();
+                if (substr($validated['fecha_efectiva'], 0, 10) < $manana) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'El despido debe ingresarse con al menos un día de anticipación: la fecha efectiva debe ser a partir de mañana.',
+                    ], 422);
+                }
+            }
+
+            // Despidos de restaurantes ingresados por jefaturas: requieren visto bueno de Gerencia de Operaciones
+            $requiereOps = $esDespido && !$esRrhh && !$this->esGerenciaOps()
+                && $this->esEmpleadoDeRestaurante((int) $validated['empleado_id']);
+
             // Capturar datos del empleado para historial denormalizado
             $empData = DB::connection('pgsql')
                 ->table('empleados as e')
@@ -89,6 +118,7 @@ class DesvinculacionesController extends RRHHBaseController
 
             $desvinculacion = Desvinculacion::create(array_merge($validated, [
                 'procesado_por_id'  => $jefe->id,
+                'estado'            => $requiereOps ? 'pendiente_gerencia_ops' : 'aprobado',
                 'empleado_nombre'   => $empData ? trim($empData->nombres . ' ' . $empData->apellidos) : null,
                 'cargo_nombre'      => $empData?->cargo,
                 'sucursal_nombre'   => $empData?->sucursal,
@@ -106,6 +136,25 @@ class DesvinculacionesController extends RRHHBaseController
                 'Motivo'         => $desvinculacion->motivo?->nombre ?? '—',
             ];
 
+            if ($requiereOps) {
+                // Correo a Gerencia de Operaciones con botones Aprobar / Rechazar.
+                // RRHH recibe el aviso cuando se autoriza.
+                $detallesNotif['Ingresado por'] = Auth::user()->name ?? Auth::user()->email;
+                $this->notificarGerenciaOpsSolicitud(
+                    tipo:           'Despido',
+                    empleadoNombre: $empleadoNombreNotif,
+                    detalles:       $detallesNotif,
+                    rutaFrontend:   "desvinculaciones/despidos?ver={$desvinculacion->id}",
+                    solicitudId:    $desvinculacion->id,
+                    tipoModelo:     'despido',
+                );
+                return response()->json([
+                    'success' => true,
+                    'data'    => $desvinculacion,
+                    'message' => 'Despido enviado a Gerencia de Operaciones para su visto bueno.',
+                ], 201);
+            }
+
             $this->notificarAdminsRrhh(
                 tipo:            'Desvinculación de Personal',
                 empleadoNombre:  $empleadoNombreNotif,
@@ -122,6 +171,49 @@ class DesvinculacionesController extends RRHHBaseController
             }
 
             return response()->json(['success' => true, 'data' => $desvinculacion], 201);
+        });
+    }
+
+    /**
+     * PATCH /api/rrhh/desvinculaciones/{id}/resolver  {accion: aprobar|rechazar, motivo?}
+     * Visto bueno de Gerencia de Operaciones a un despido (RRHH admin también puede resolver).
+     */
+    public function resolver(Request $request, int $id): JsonResponse
+    {
+        return $this->captureAndRespond($request, function () use ($request, $id) {
+            if (!$this->esGerenciaOps() && !$this->esAdminRrhh()) {
+                return response()->json(['success' => false, 'message' => 'Solo Gerencia de Operaciones puede dar el visto bueno.'], 403);
+            }
+            $d = Desvinculacion::with('motivo')->findOrFail($id);
+            if ($d->estado !== 'pendiente_gerencia_ops') {
+                return response()->json(['success' => false, 'message' => 'Este despido ya fue resuelto.'], 422);
+            }
+            $v = $request->validate([
+                'accion' => 'required|in:aprobar,rechazar',
+                'motivo' => 'nullable|string|max:1000',
+            ]);
+            $aprobado = $v['accion'] === 'aprobar';
+            if (!$aprobado && empty(trim($v['motivo'] ?? ''))) {
+                return response()->json(['success' => false, 'message' => 'Indica el motivo del rechazo.'], 422);
+            }
+            $propio = null;
+            try { $propio = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
+
+            $d->update([
+                'estado'          => $aprobado ? 'aprobado' : 'rechazado',
+                'aprobado_por_id' => $propio,
+                'aprobado_en'     => now(),
+                'rechazo_motivo'  => $aprobado ? null : trim($v['motivo']),
+                'aud_usuario'     => Auth::user()->email,
+            ]);
+            // La inactivación del colaborador la hace el proceso diario al llegar la fecha efectiva.
+            \App\Services\RRHH\DespidoNotificador::resolucion($d, $aprobado, $v['motivo'] ?? null, Auth::user()->name ?? Auth::user()->email);
+
+            return response()->json([
+                'success' => true,
+                'data'    => $d,
+                'message' => $aprobado ? 'Despido autorizado. Se notificó a RRHH para el proceso de desvinculación.' : 'Despido rechazado. Se notificó al jefe que lo ingresó.',
+            ]);
         });
     }
 

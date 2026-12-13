@@ -160,7 +160,11 @@ class SolicitudEmailController extends Controller
         }
 
         // Notificar resultado
-        $this->notificarEmpleado($solicitud, $tipo, $nuevoEstado);
+        if ($tipo === 'despido') {
+            \App\Services\RRHH\DespidoNotificador::resolucion($solicitud, $nuevoEstado === 'aprobado', null, 'Gerencia de Operaciones (desde el correo)');
+        } else {
+            $this->notificarEmpleado($solicitud, $tipo, $nuevoEstado);
+        }
 
         return view('rrhh.resultado-solicitud', [
             'exito'   => true,
