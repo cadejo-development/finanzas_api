@@ -146,8 +146,19 @@ class HorariosController extends RRHHBaseController
         $desde = $ini->copy()->startOfWeek(Carbon::MONDAY);      // para acumular la semana completa
         $LIMITE = 44.0;
 
-        $ids = $this->resolverEmpleadosIds($request);
+        // Gerencia de Operaciones: por defecto ve a su gente a cargo (sus gerentes);
+        // al escoger una sucursal ve a todo el personal de esa sucursal.
+        $vista = $request->query('sucursal_id') ? 'sucursal' : 'equipo';
+        if ($vista === 'equipo' && $this->esGerenciaOps() && !$this->esAdminRrhh()) {
+            $propio = DB::connection('pgsql')->table('empleados')
+                ->where('user_id', $this->getEffectiveUser()->id)->where('activo', true)->value('id');
+            $ids = $propio ? ($this->lineaPorJerarquia((int) $propio) ?? []) : [];
+            $vista = 'a_cargo';
+        } else {
+            $ids = $this->resolverEmpleadosIds($request);
+        }
         $base = [
+            'vista' => $vista,
             'periodo' => ['anio' => $anio, 'mes' => $mes, 'q' => $q, 'inicio' => $ini->toDateString(), 'fin' => $fin->toDateString(),
                           'hasta' => $hasta->toDateString(), 'en_curso' => $fin->gte($hoy)],
             'limite_semanal' => $LIMITE,
