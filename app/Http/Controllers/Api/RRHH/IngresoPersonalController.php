@@ -407,9 +407,10 @@ class IngresoPersonalController extends RRHHBaseController
                 $contratoIndefinido = $this->autoGenerarContratoIndefinido($ingreso);
 
                 if ($periodo->fecha_fin_estimada) {
+                    // Último día de honorarios = día anterior al inicio del contrato indefinido
                     $this->transicionarASalarios(
                         $ingreso->empleado_id,
-                        \Carbon\Carbon::parse($periodo->fecha_fin_estimada)
+                        $this->inicioContratoIndefinido($ingreso)->subDay()
                     );
                 }
             }
@@ -557,6 +558,30 @@ class IngresoPersonalController extends RRHHBaseController
     }
 
     /**
+     * Día siguiente al último día de honorarios. Prioridad:
+     *  1) fecha de inicio en salarios fijada por RRHH;
+     *  2) cierre de honorarios ya registrado;
+     *  3) fin del período de prueba (+1).
+     */
+    private function inicioContratoIndefinido(IngresoPersonal $ingreso): \Carbon\Carbon
+    {
+        $pp = DB::connection('rrhh')->table('periodos_prueba')->where('empleado_id', $ingreso->empleado_id)
+            ->orderByDesc('fecha_inicio')->orderByDesc('id')->first();
+        if (!empty($pp?->fecha_inicio_salarios)) return \Carbon\Carbon::parse($pp->fecha_inicio_salarios)->startOfDay();
+
+        try {
+            $honId  = DB::connection('pgsql')->table('tipo_planilla')->where('slug', 'honorarios')->value('id');
+            $finHon = $honId ? DB::connection('pgsql')->table('empleado_tipo_planilla')
+                ->where('empleado_id', $ingreso->empleado_id)->where('tipo_planilla_id', $honId)
+                ->whereNotNull('fecha_fin')->orderByDesc('fecha_fin')->value('fecha_fin') : null;
+            if ($finHon) return \Carbon\Carbon::parse($finHon)->addDay()->startOfDay();
+        } catch (\Throwable) {}
+
+        $fin = $pp?->fecha_fin_estimada ?? $ingreso->periodoPrueba?->fecha_fin_estimada;
+        return $fin ? \Carbon\Carbon::parse($fin)->addDay()->startOfDay() : now()->addDay()->startOfDay();
+    }
+
+    /**
      * Genera automáticamente el contrato indefinido al aprobar el período de prueba.
      */
     private function autoGenerarContratoIndefinido(IngresoPersonal $ingreso): ?array
@@ -574,11 +599,8 @@ class IngresoPersonalController extends RRHHBaseController
                 ->orderBy('id')
                 ->first();
 
-            // El contrato indefinido inicia el día siguiente al fin del contrato por honorarios
-            $finPrueba   = $ingreso->periodoPrueba?->fecha_fin_estimada;
-            $fechaInicio = $finPrueba
-                ? \Carbon\Carbon::parse($finPrueba)->addDay()->toDateString()
-                : now()->addDay()->toDateString();
+            // El contrato indefinido inicia el día siguiente al último día de honorarios
+            $fechaInicio = $this->inicioContratoIndefinido($ingreso)->toDateString();
 
             $contrato = ContratoEmpleado::create([
                 'empleado_id'     => $ingreso->empleado_id,
