@@ -256,12 +256,12 @@ class PlazasController extends Controller
         if (!$cargoId || !$dptoId) return response()->json([]);
 
         $plazas = DB::connection('pgsql')->select("
-            SELECT p.id, p.codigo
+            SELECT p.id, p.codigo, p.tipo_plaza, p.fecha_fin
             FROM plazas p
             LEFT JOIN empleados e ON e.plaza_id = p.id AND e.activo = true
             WHERE p.cargo_id = ? AND p.departamento_id = ? AND p.activo = true AND e.id IS NULL
               AND (p.fecha_fin IS NULL OR p.fecha_fin >= CURRENT_DATE)
-            ORDER BY p.codigo
+            ORDER BY (p.tipo_plaza = 'temporal' OR p.fecha_fin IS NOT NULL OR p.codigo LIKE 'TEMP-%'), p.codigo
         ", [$cargoId, $dptoId]);
 
         return response()->json($plazas);
