@@ -125,6 +125,17 @@ class PlazasController extends Controller
             ->get(['ce.empleado_id', 'ce.fecha_inicio', 'ce.fecha_fin', 'tc.codigo', 'tc.nombre'])
             ->keyBy('empleado_id'); // keyBy conserva el último => el más reciente
 
+        // El jefe de una unidad pertenece a ella aunque no tenga departamento_id
+        $jefaturas = DB::connection('pgsql')->table('departamentos')
+            ->whereNotNull('jefe_empleado_id')->where('activo', true)
+            ->get(['id', 'nombre', 'jefe_empleado_id'])->keyBy('jefe_empleado_id');
+        foreach ($emps as $e) {
+            if (!$e->dpto_id && isset($jefaturas[$e->id])) {
+                $e->dpto_id = $jefaturas[$e->id]->id;
+                $e->departamento = $jefaturas[$e->id]->nombre . ' (jefe)';
+            }
+        }
+
         $ocupantes = [];
         foreach ($emps as $e) if ($e->plaza_id) $ocupantes[$e->plaza_id][] = $e->codigo;
 
