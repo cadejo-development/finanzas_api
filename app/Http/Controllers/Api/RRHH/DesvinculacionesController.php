@@ -95,11 +95,12 @@ class DesvinculacionesController extends RRHHBaseController
             // Abandono laboral: se reporta cuando la persona ya dejó de presentarse.
             // La fecha efectiva es el último día que se presentó (hoy o antes) y no requiere visto bueno.
             if ($validated['tipo'] === 'abandono') {
-                $hoy = now('America/El_Salvador')->toDateString();
-                if (substr($validated['fecha_efectiva'], 0, 10) > $hoy) {
+                // Acción de personal: 3 días sin presentarse y sin notificar la causa
+                $limite = now('America/El_Salvador')->subDays(3)->toDateString();
+                if (substr($validated['fecha_efectiva'], 0, 10) > $limite) {
                     return response()->json([
                         'success' => false,
-                        'message' => 'En abandono laboral la fecha es el último día que la persona se presentó: no puede ser posterior a hoy.',
+                        'message' => 'El abandono laboral se reporta después de 3 días sin presentarse: el último día que se presentó debe ser a más tardar el ' . \Carbon\Carbon::parse($limite)->format('d/m/Y') . '.',
                     ], 422);
                 }
                 $motivoAb = DB::connection('rrhh')->table('motivos_desvinculacion')->where('codigo', 'ABANDONO')->value('id');
