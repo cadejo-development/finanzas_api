@@ -186,6 +186,11 @@ class PlanillaCalculatorService
         if ($q1 === null) {
             return $this->cc(min(max($base, 0.0), $tope) * $pct);
         }
+        // Igual que BRILO: si el mes no pasa del tope, se calcula por quincena (redondeo de la quincena);
+        // solo cuando el mes excede el tope se completa contra lo cobrado en Q1.
+        if (max($base, 0.0) + (float) ($q1['base'] ?? 0.0) <= 2 * $tope) {
+            return $this->cc(max($base, 0.0) * $pct);
+        }
         $baseMes = min(max($base + (float) ($q1['base'] ?? 0.0), 0.0), 2 * $tope);
         $mes     = $this->cc($baseMes * $pct);
         return $this->cc(max(0.0, $mes - (float) ($q1['cobrado'] ?? 0.0)));
@@ -229,19 +234,16 @@ class PlanillaCalculatorService
     public function calcularRentaQ2(float $baseRentaQ2, float $baseRentaQ1, float $rentaQ1Paid): float
     {
         // Tabla mensual (umbrales ≈ 2× quincenal; mismas tasas; cuota_fija derivada del límite inferior).
-        // No aplica epsilon para 10% — RRHH usa ceil simple. Puede ser negativo (crédito Q2).
+        // Redondeo normal del excedente, igual que BRILO en "RENTA MES" (validado Q2 nov-2026). Puede ser negativo (crédito Q2).
         $mesBase = $baseRentaQ1 + $baseRentaQ2;
         if ($mesBase <= 550.00) {
             $isrMensual = 0.0;
         } elseif ($mesBase <= 895.24) {
-            $rawCents   = ($mesBase - 550.00) * 0.10 * 100;
-            $isrMensual = 17.67 + (int) ceil($rawCents) / 100;
+            $isrMensual = 17.67 + $this->cc(($mesBase - 550.00) * 0.10);
         } elseif ($mesBase <= 2038.10) {
-            $rawCents   = ($mesBase - 895.24) * 0.20 * 100;
-            $isrMensual = 60.00 + (int) ceil($rawCents) / 100;
+            $isrMensual = 60.00 + $this->cc(($mesBase - 895.24) * 0.20);
         } else {
-            $rawCents   = ($mesBase - 2038.10) * 0.30 * 100;
-            $isrMensual = 288.58 + (int) ceil($rawCents) / 100;
+            $isrMensual = 288.58 + $this->cc(($mesBase - 2038.10) * 0.30);
         }
         return $this->cc($isrMensual - $rentaQ1Paid);
     }
