@@ -816,7 +816,7 @@ class PlanillaSalariosService
         foreach ($ctx['incapacidades']->where('empleado_id', $eid) as $inc) {
             $diasEnQ = $this->diasSolapados($inc->fecha_inicio, $inc->fecha_fin, $fechaInicio, $fechaFin);
             if ($diasEnQ <= 0) continue;
-            if ($inc->tipo_institucion === 'privada') {
+            if ($inc->tipo_institucion !== 'isss') { // privada o sin institución
                 $diasDesc = $diasEnQ;
             } else {
                 // ISSS: cadejo paga los primeros 3 días de la incapacidad.
@@ -1564,9 +1564,10 @@ class PlanillaSalariosService
         foreach ($incapacidades->where('empleado_id', $eid) as $inc) {
             $diasEnQ = $this->diasSolapados($inc->fecha_inicio, $inc->fecha_fin, $desde, $hasta);
             if ($diasEnQ <= 0) continue;
-            if ($inc->tipo_institucion === 'privada') {
+            // Privada (o sin institución): descuenta todos los días. ISSS: Cadejo paga los primeros 3.
+            if ($inc->tipo_institucion !== 'isss') {
                 $total += $diasEnQ;
-            } elseif ($inc->tipo_institucion === 'isss') {
+            } else {
                 // Cadejo paga los primeros 3 días; ISSS cubre el día 4 en adelante.
                 // Intersectar los días cubiertos por ISSS con el rango de la quincena.
                 $primerDiaIsss  = Carbon::parse($inc->fecha_inicio)->addDays(3);
