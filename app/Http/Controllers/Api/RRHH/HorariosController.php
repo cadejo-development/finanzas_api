@@ -182,8 +182,28 @@ class HorariosController extends RRHHBaseController
         // completa y descuenta lo registrado en toda la quincena (incluye permisos/incapacidades futuros).
         $permisos  = $svc->getPermisos($ids, $ini, $fin);
         $incaps    = $svc->getIncapacidades($ids, $ini, $fin);
-        $ausencias = $svc->getAusencias($ids, $ini, $fin);
-        $suspens   = $svc->getSuspensiones($ids, $ini, $fin);
+        // Más las faltas de quincenas anteriores que quedaron pendientes (se marcaron después de
+        // aprobar esa planilla): la planilla de esta quincena las descuenta. En el resumen de su
+        // quincena original siguen apareciendo en su fecha real.
+        $ausencias = $svc->getAusencias($ids, $ini, $fin)
+            ->concat($svc->getFaltasPendientes('ausencia', $ids, $anio, $mes, $q, $ini));
+        $suspens   = $svc->getSuspensiones($ids, $ini, $fin)
+            ->concat($svc->getFaltasPendientes('suspension', $ids, $anio, $mes, $q, $ini));
+        $septAplic = $svc->getSeptimosAplicados($ids, $anio, $mes, $q, $ini);
+
+        // Faltas de ESTA quincena que su planilla (ya aprobada) no aplicó: se descuentan en la siguiente.
+        // Se muestran en su fecha real, pero no restan días a pagar de esta quincena.
+        [$sA, $sM, $sQ] = $q === 1 ? [$anio, $mes, 2] : ($mes === 12 ? [$anio + 1, 1, 1] : [$anio, $mes + 1, 1]);
+        $sIni = Carbon::create($sA, $sM, $sQ === 1 ? 1 : 16, 0, 0, 0, $tz);
+        $aSiguiente = [];
+        foreach (['ausencia', 'suspension'] as $tp) {
+            foreach ($svc->getFaltasPendientes($tp, $ids, $sA, $sM, $sQ, $sIni) as $it) {
+                $fx = Carbon::parse($it->fecha)->toDateString();
+                if ($fx >= $ini->toDateString() && $fx <= $fin->toDateString()) $aSiguiente[$tp][(int) $it->id] = true;
+            }
+        }
+        $ausencias = $ausencias->reject(fn ($a) => empty($a->pendiente_anterior) && isset($aSiguiente['ausencia'][(int) $a->id]))->values();
+        $suspens   = $suspens->reject(fn ($s) => empty($s->pendiente_anterior) && isset($aSiguiente['suspension'][(int) $s->id]))->values();
 
         // Control de 44 h: semanas completas (lunes a domingo) que tocan la quincena, con lo programado
         $semIni = $ini->copy()->startOfWeek(Carbon::MONDAY);
@@ -223,7 +243,7 @@ class HorariosController extends RRHHBaseController
                 $desdeEf = Carbon::parse($e->fecha_ingreso, $tz)->startOfDay();
             }
             $diasEfectivos = $desdeEf->gt($fin) ? 0 : min($DIAS_Q, (int) $desdeEf->diffInDays($fin) + 1);
-            $noTrab = $svc->calcDiasNoTrabajados($eid, $permisos, $incaps, $vacio, $ausencias, $suspens, $desdeEf, $fin);
+            $noTrab = $svc->calcDiasNoTrabajados($eid, $permisos, $incaps, $vacio, $ausencias, $suspens, $desdeEf, $fin, $septAplic[$eid] ?? []);
             $diasPagar = min($DIAS_Q, max(0, $diasEfectivos - $noTrab));
 
             // Desglose de los descuentos
@@ -236,11 +256,14 @@ class HorariosController extends RRHHBaseController
             $misAus  = $ausencias->where('empleado_id', $eid);
             $misSusp = $suspens->filter(fn ($s) => $s->amonestacion?->empleado_id === $eid);
             $faltas = [];
-            foreach ($misAus as $a)  $faltas[Carbon::parse($a->fecha)->toDateString()] = 'ausencia';
-            foreach ($misSusp as $s) $faltas[Carbon::parse($s->fecha)->toDateString()] = 'suspension';
+            foreach ($misAus as $a)  $faltas[Carbon::parse($a->fecha)->toDateString()] = !empty($a->pendiente_anterior) ? 'ausencia_anterior' : 'ausencia';
+            foreach ($misSusp as $s) $faltas[Carbon::parse($s->fecha)->toDateString()] = !empty($s->pendiente_anterior) ? 'suspension_anterior' : 'suspension';
+            // Las que pasan a la siguiente planilla siguen visibles en su fecha
+            if (!empty($aSiguiente['ausencia'])) foreach ($svc->getAusencias([$eid], $ini, $fin) as $a) if (isset($aSiguiente['ausencia'][(int) $a->id])) $faltas[Carbon::parse($a->fecha)->toDateString()] = 'ausencia_siguiente';
+            if (!empty($aSiguiente['suspension'])) foreach ($svc->getSuspensiones([$eid], $ini, $fin) as $s) if (isset($aSiguiente['suspension'][(int) $s->id])) $faltas[Carbon::parse($s->fecha)->toDateString()] = 'suspension_siguiente';
             ksort($faltas);
-            $nSept = count(\App\Services\RRHH\PlanillaSalariosService::semanasConAusencia(
-                collect($misAus->all())->concat($misSusp->all())));
+            $nSept = count(array_diff(\App\Services\RRHH\PlanillaSalariosService::semanasConAusencia(
+                collect($misAus->all())->concat($misSusp->all())), array_keys($septAplic[$eid] ?? [])));
             $incapDias = max(0, round($noTrab - $sinGoce - $misAus->count() - $misSusp->count() - $nSept, 2));
 
             // Extras (semana ISO dentro de la quincena) y nocturnidad

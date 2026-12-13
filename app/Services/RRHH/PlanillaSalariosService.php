@@ -243,7 +243,8 @@ class PlanillaSalariosService
             $eid,
             $ctx['permisos'], $ctx['incapacidades'], $ctx['vacaciones'],
             $ctx['ausencias'], $ctx['suspensiones'],
-            $desdeEfectivo, $hastaEfectivo
+            $desdeEfectivo, $hastaEfectivo,
+            $ctx['septimosAplicados'][$eid] ?? []
         );
 
         // Override manual de días laborados (ajuste_dias movement)
@@ -388,8 +389,14 @@ class PlanillaSalariosService
             'permisos'          => $this->getPermisos($empIds, $fechaInicio, $fechaFin),
             'incapacidades'     => $this->getIncapacidades($empIds, $fechaInicio, $fechaFin),
             'vacaciones'        => $this->getVacaciones($empIds, $fechaInicio, $fechaFin),
-            'ausencias'         => $this->getAusencias($empIds, $fechaInicio, $fechaFin),
-            'suspensiones'      => $this->getSuspensiones($empIds, $fechaInicio, $fechaFin),
+            // Incluye las ausencias/suspensiones de quincenas anteriores que se marcaron después de
+            // aprobar esa planilla (p. ej. el 15): quedan pendientes y se descuentan en ésta.
+            'ausencias'         => $this->getAusencias($empIds, $fechaInicio, $fechaFin)
+                                       ->concat($this->getFaltasPendientes('ausencia', $empIds, $anio, $mes, $quincena, $fechaInicio)),
+            'suspensiones'      => $this->getSuspensiones($empIds, $fechaInicio, $fechaFin)
+                                       ->concat($this->getFaltasPendientes('suspension', $empIds, $anio, $mes, $quincena, $fechaInicio)),
+            // Semanas cuyo séptimo ya se cobró en otra planilla (semana partida entre quincenas)
+            'septimosAplicados' => $this->getSeptimosAplicados($empIds, $anio, $mes, $quincena, $fechaInicio),
             'asuetos'           => $asuetos,
             'horariosAsueto'    => $this->getHorariosNormalEnAsuetos($empIds, $asuetos),
             'horasExtrasMap'    => $this->getHorasExtrasMap($empIds, $anio, $mes, $quincena),
@@ -812,7 +819,7 @@ class PlanillaSalariosService
                 'planilla_id'  => $planillaId,
                 'empleado_id'  => $eid,
                 'tipo'         => 'ausencia',
-                'concepto'     => 'Ausencia injustificada',
+                'concepto'     => !empty($a->pendiente_anterior) ? 'Ausencia injustificada (quincena anterior)' : 'Ausencia injustificada',
                 'fecha_inicio' => $a->fecha,
                 'fecha_fin'    => $a->fecha,
                 'dias'         => -1,
@@ -824,8 +831,9 @@ class PlanillaSalariosService
         }
 
         // Pérdida de séptimo (una por semana lunes-domingo con ausencia injustificada o suspensión)
-        foreach (self::semanasConAusencia(collect($ctx['ausencias']->where('empleado_id', $eid)->all())
-            ->concat($ctx['suspensiones']->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)->all())) as $lunes) {
+        foreach (array_diff(self::semanasConAusencia(collect($ctx['ausencias']->where('empleado_id', $eid)->all())
+            ->concat($ctx['suspensiones']->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)->all())),
+            array_keys($ctx['septimosAplicados'][$eid] ?? [])) as $lunes) {
             $rows[] = [
                 'planilla_id'  => $planillaId,
                 'empleado_id'  => $eid,
@@ -847,7 +855,7 @@ class PlanillaSalariosService
                 'planilla_id'  => $planillaId,
                 'empleado_id'  => $eid,
                 'tipo'         => 'suspension',
-                'concepto'     => 'Suspensión disciplinaria',
+                'concepto'     => !empty($s->pendiente_anterior) ? 'Suspensión disciplinaria (quincena anterior)' : 'Suspensión disciplinaria',
                 'fecha_inicio' => $s->fecha,
                 'fecha_fin'    => $s->fecha,
                 'dias'         => -1,
@@ -1046,6 +1054,63 @@ class PlanillaSalariosService
         return AusenciaInjustificada::whereIn('empleado_id', $empIds)
             ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
             ->get();
+    }
+
+    /**
+     * Ausencias o días de suspensión de quincenas anteriores (últimos 2 meses) que NO se aplicaron
+     * en ninguna planilla y cuya planilla de origen ya está aprobada: se marcaron después de correrla
+     * (la planilla se corre entre el 12 y el 14). Se descuentan en la planilla actual.
+     */
+    public const FALTAS_PENDIENTES_DESDE = '2026-12-01';
+
+    public function getFaltasPendientes(string $tipo, array $empIds, int $anio, int $mes, int $quincena, Carbon $fechaInicio): \Illuminate\Support\Collection
+    {
+        if (empty($empIds)) return collect();
+        // Vigente desde la 1.ª quincena de diciembre 2026: no se arrastran faltas anteriores
+        $desde = $fechaInicio->copy()->subMonths(2)->startOfDay()->max(Carbon::parse(self::FALTAS_PENDIENTES_DESDE));
+        if ($desde->gte($fechaInicio)) return collect();
+        $hasta = $fechaInicio->copy()->subDay();
+
+        $items = $tipo === 'ausencia'
+            ? $this->getAusencias($empIds, $desde, $hasta)
+            : $this->getSuspensiones($empIds, $desde, $hasta);
+        if ($items->isEmpty()) return collect();
+
+        // Ya aplicadas en alguna planilla distinta de la actual
+        $aplicadas = DB::connection('rrhh')->table('planilla_movimientos as m')
+            ->join('planillas as p', 'p.id', '=', 'm.planilla_id')
+            ->where('m.tipo', $tipo)->whereNotNull('m.referencia_id')
+            ->whereNot(fn ($q) => $q->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $quincena))
+            ->whereIn('m.referencia_id', $items->pluck('id')->all())
+            ->pluck('m.referencia_id')->map(fn ($v) => (int) $v)->flip()->all();
+
+        // Quincenas anteriores con planilla aprobada
+        $aprobadas = DB::connection('rrhh')->table('planillas')->where('estado', 'aprobada')
+            ->where(fn ($q) => $q->where('anio', '<', $anio)->orWhere(fn ($q2) => $q2->where('anio', $anio)->where('mes', '<=', $mes)))
+            ->get(['anio', 'mes', 'quincena'])
+            ->mapWithKeys(fn ($p) => ["{$p->anio}-{$p->mes}-{$p->quincena}" => true])->all();
+
+        return $items->filter(function ($it) use ($aplicadas, $aprobadas) {
+            if (isset($aplicadas[(int) $it->id])) return false;
+            $f = Carbon::parse($it->fecha);
+            return isset($aprobadas[$f->year . '-' . $f->month . '-' . ($f->day <= 15 ? 1 : 2)]);
+        })->each(fn ($it) => $it->pendiente_anterior = true)->values();
+    }
+
+    /** Semanas (lunes) cuyo séptimo ya se cobró en otra planilla, por empleado. */
+    public function getSeptimosAplicados(array $empIds, int $anio, int $mes, int $quincena, Carbon $fechaInicio): array
+    {
+        if (empty($empIds)) return [];
+        $rows = DB::connection('rrhh')->table('planilla_movimientos as m')
+            ->join('planillas as p', 'p.id', '=', 'm.planilla_id')
+            ->whereIn('m.empleado_id', $empIds)
+            ->where('m.tipo', 'ausencia')->where('m.concepto', 'Pérdida de séptimo')->where('m.estado', 'activo')
+            ->where('m.fecha_inicio', '>=', $fechaInicio->copy()->subMonths(2)->toDateString())
+            ->whereNot(fn ($q) => $q->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $quincena))
+            ->get(['m.empleado_id', 'm.fecha_inicio']);
+        $map = [];
+        foreach ($rows as $r) $map[(int) $r->empleado_id][Carbon::parse($r->fecha_inicio)->toDateString()] = true;
+        return $map;
     }
 
     public function getSuspensiones(array $empIds, Carbon $desde, Carbon $hasta): \Illuminate\Support\Collection
@@ -1297,7 +1362,8 @@ class PlanillaSalariosService
     public function calcDiasNoTrabajados(
         int $eid,
         $permisos, $incapacidades, $vacaciones, $ausencias, $suspensiones,
-        Carbon $desde, Carbon $hasta
+        Carbon $desde, Carbon $hasta,
+        array $septimosAplicados = []
     ): float {
         $total = 0.0;
 
@@ -1331,8 +1397,8 @@ class PlanillaSalariosService
         }
         // Pérdida de séptimo: 1 día por cada semana (lunes a domingo) con ausencia injustificada
         // o suspensión disciplinaria (Art. 174 CT). Ausencia y suspensión en la misma semana = un solo séptimo.
-        $total += count(self::semanasConAusencia(collect($ausencias->where('empleado_id', $eid)->all())
-            ->concat($suspensiones->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)->all())));
+        $total += count(array_diff(self::semanasConAusencia(collect($ausencias->where('empleado_id', $eid)->all())
+            ->concat($suspensiones->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)->all())), array_keys($septimosAplicados)));
 
         $total += $suspensiones
             ->filter(fn($s) => $s->amonestacion?->empleado_id === $eid)
