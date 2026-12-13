@@ -171,7 +171,15 @@ class HorariosController extends RRHHBaseController
             ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
             ->whereIn('e.id', $ids)->where('e.activo', true)
             ->orderBy('c.nombre')->orderBy('e.nombres')
-            ->get(['e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'c.nombre as cargo', 's.nombre as sucursal']);
+            ->leftJoin('tipos_sucursal as ts', 'ts.id', '=', 's.tipo_sucursal_id')
+            ->get(['e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'e.fecha_ingreso', 'c.nombre as cargo', 's.nombre as sucursal', 'ts.codigo as tipo_sucursal']);
+
+        // Permisos e incapacidades: mismo cálculo que la planilla (sin goce e incapacidades descuentan;
+        // ISSS a partir del 4.º día). Los permisos con goce se pagan: cuentan como laborados.
+        $svc      = app(\App\Services\RRHH\PlanillaSalariosService::class);
+        $permisos = $svc->getPermisos($ids, $ini, $hasta);
+        $incaps   = $svc->getIncapacidades($ids, $ini, $hasta);
+        $vacio    = collect();
 
         $turnos = HorarioEmpleado::whereIn('empleado_id', $ids)
             ->whereBetween('fecha', [$desde->toDateString(), $fin->toDateString()])
@@ -241,8 +249,43 @@ class HorariosController extends RRHHBaseController
                 $semanas[$sem]['extras'] = round(($semanas[$sem]['extras'] ?? 0) + $ex, 2);
             }
 
+            // Permisos sin goce e incapacidades (días que descuenta la planilla)
+            $sinGoce = 0.0; $diasConGoce = [];
+            foreach ($permisos->where('empleado_id', $e->id) as $p) {
+                $nd = (float) ($p->dias ?? ($p->horas_solicitadas ? $p->horas_solicitadas / 8 : 0));
+                if ($p->tipoPermiso && $p->tipoPermiso->categoria === 'sin_goce') { $sinGoce += $nd; continue; }
+                $f0 = Carbon::parse($p->fecha, $tz);
+                for ($i = 0; $i < (int) floor($nd); $i++) {
+                    $fx = $f0->copy()->addDays($i)->toDateString();
+                    if ($fx >= $ini->toDateString() && $fx <= $hasta->toDateString()) $diasConGoce[$fx] = true;
+                }
+            }
+            $noTrab = $svc->calcDiasNoTrabajados($e->id, $permisos, $incaps, $vacio, $vacio, $vacio, $ini, $hasta);
+            $diasIncap = max(0, round($noTrab - $sinGoce, 2));
+            $descontados = $nAus + $nSusp + $nSeptimos + $sinGoce + $diasIncap;
+
+            $administrativo = ($e->tipo_sucursal ?? '') !== 'operativa';
+            if ($administrativo) {
+                // Administrativos no llevan horario: se asumen los 15 días de la quincena
+                // (a la fecha si está en curso, y desde su ingreso si entró en la quincena)
+                $desdeBase = $ini->copy();
+                if ($e->fecha_ingreso && Carbon::parse($e->fecha_ingreso, $tz)->gt($desdeBase)) $desdeBase = Carbon::parse($e->fecha_ingreso, $tz)->startOfDay();
+                $baseDias = $desdeBase->gt($hasta) ? 0 : min(15, (int) $desdeBase->diffInDays($hasta) + 1);
+                if (!$fin->gt($hoy) && $desdeBase->lte($ini)) $baseDias = 15;   // quincena cerrada completa
+                $dias = max(0, round($baseDias - $descontados, 2));
+                $prog = 15;
+            } else {
+                // Restaurantes: por horario; los permisos con goce (día completo) se pagan y cuentan como laborados
+                foreach (array_keys($diasConGoce) as $fx) {
+                    if (!isset($porDia[$fx]) && !isset($misFaltas[$fx])) $dias++;
+                }
+            }
+
             $filas[] = [
                 'id' => $e->id, 'codigo' => $e->codigo,
+                'administrativo' => $administrativo,
+                'sin_goce'       => round($sinGoce, 2),
+                'incapacidad'    => $diasIncap,
                 'nombre' => trim($e->nombres . ' ' . $e->apellidos),
                 'cargo' => $e->cargo ?? '', 'sucursal' => $e->sucursal ?? '',
                 'dias_laborados'  => $dias,
@@ -253,9 +296,9 @@ class HorariosController extends RRHHBaseController
                 'ausencias'       => $nAus,
                 'suspension'      => $nSusp,
                 'septimos'        => $nSeptimos,
-                'dias_descontados'=> $nAus + $nSusp + $nSeptimos,
+                'dias_descontados'=> round($descontados, 2),
                 'fechas_faltas'   => $misFaltas,
-                'sin_horario'     => $prog === 0,
+                'sin_horario'     => !$administrativo && $prog === 0,
                 'semanas'         => array_values($semanas),
             ];
         }
@@ -274,6 +317,8 @@ class HorariosController extends RRHHBaseController
                 'ausencias' => $col->sum('ausencias'),
                 'suspension' => $col->sum('suspension'),
                 'septimos' => $col->sum('septimos'),
+                'incapacidad' => round($col->sum('incapacidad'), 2),
+                'sin_goce' => round($col->sum('sin_goce'), 2),
                 'dias_descontados' => $col->sum('dias_descontados'),
             ],
         ]);
