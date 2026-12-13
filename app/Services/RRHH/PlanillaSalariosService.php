@@ -1298,54 +1298,118 @@ class PlanillaSalariosService
     {
         if (empty($empIds)) return [];
 
+        // Las extras se pagan en quincena vencida: la planilla P paga la quincena de trabajo anterior
         if ($quincenaP === 1) {
             $mesTrab  = $mesP === 1 ? 12 : $mesP - 1;
             $anioTrab = $mesP === 1 ? $anioP - 1 : $anioP;
+            $qTrab    = 2;
             $desde    = Carbon::create($anioTrab, $mesTrab, 16);
             $hasta    = Carbon::create($anioTrab, $mesTrab)->endOfMonth()->startOfDay();
         } else {
+            $anioTrab = $anioP; $mesTrab = $mesP; $qTrab = 1;
             $desde = Carbon::create($anioP, $mesP, 1);
             $hasta = Carbon::create($anioP, $mesP, 15);
         }
 
-        $horarios = DB::connection('pgsql')
-            ->table('horarios_empleado')
-            ->whereIn('empleado_id', $empIds)
-            ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
-            ->where('tipo', 'normal')
-            ->whereNotNull('hora_inicio')
-            ->whereNotNull('hora_fin')
-            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin']);
-
-        $toMins = fn(string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
-
-        // Agrupar por empleado → semana ISO → día → turnos
-        $grouped = [];
-        foreach ($horarios as $h) {
-            $eid     = (int) $h->empleado_id;
-            $weekKey = Carbon::parse($h->fecha)->format('o-W'); // ej: "2026-45"
-            $grouped[$eid][$weekKey][$h->fecha][] = $h;
-        }
-
+        $ext = $this->extrasSemanales($empIds, $desde, $hasta, $anioTrab, $mesTrab, $qTrab);
         $result = [];
-        foreach ($grouped as $eid => $semanas) {
-            $result[$eid] = 0.0;
-            foreach ($semanas as $diasDeSemana) {
-                $totalSemanah = 0.0;
-                foreach ($diasDeSemana as $turnos) {
-                    foreach ($turnos as $t) {
-                        $i = $toMins($t->hora_inicio);
-                        $f = $toMins($t->hora_fin);
-                        if ($f <= $i) $f += 1440; // turno cruza medianoche
-                        $totalSemanah += ($f - $i) / 60.0;
-                    }
-                }
-                // Art. 161 CT-SV: horas extras = horas que superan 44 semanales
-                $result[$eid] += max(0.0, $totalSemanah - 44.0);
+        foreach ($ext as $eid => $x) $result[$eid] = $x['a_pagar'];
+
+        // Desde dic-2026 las extras de cada quincena las aprueba Gerencia de Operaciones
+        if ($desde->toDateString() >= self::APROBACION_EXTRAS_DESDE) {
+            $apr = DB::connection('rrhh')->table('aprobaciones_horas_extras')
+                ->where('anio', $anioTrab)->where('mes', $mesTrab)->where('quincena', $qTrab)
+                ->whereIn('empleado_id', $empIds)->get()->keyBy('empleado_id');
+            foreach ($result as $eid => $h) {
+                $a = $apr[$eid] ?? null;
+                $result[$eid] = ($a && $a->estado === 'aprobada') ? min($h, (float) $a->horas_calculadas) : 0.0;
             }
         }
 
         return array_map(fn($h) => $this->cc($h), $result);
+    }
+
+    /** Quincenas trabajadas desde esta fecha requieren aprobación de extras de Gerencia de Operaciones. */
+    public const APROBACION_EXTRAS_DESDE = '2026-12-01';
+
+    /**
+     * Horas extras por semana dentro de una quincena de trabajo [desde, hasta].
+     * Por semana (lunes a domingo) cuenta solo los turnos dentro de la quincena; extra = lo que pasa
+     * del límite semanal (44 h, menos las horas compensatorias que se dan esa semana).
+     * Compensatorio 1x1: las horas compensadas de una semana no se pagan y se descuentan
+     * del límite de la semana siguiente; si esa semana no se reduce el horario, salen como extras ahí.
+     * El descuento del límite se aplica en la parte de la semana que tiene 4 días o más dentro de la quincena.
+     *
+     * @return array [eid => ['semanas' => [lunes => [...]], 'extras' => float, 'compensadas' => float, 'a_pagar' => float]]
+     */
+    public function extrasSemanales(array $empIds, Carbon $desde, Carbon $hasta, int $anio, int $mes, int $quincena): array
+    {
+        if (empty($empIds)) return [];
+        $d = $desde->toDateString(); $h = $hasta->toDateString();
+
+        $horarios = DB::connection('pgsql')->table('horarios_empleado')
+            ->whereIn('empleado_id', $empIds)
+            ->whereBetween('fecha', [$d, $h])
+            ->where('tipo', 'normal')->whereNotNull('hora_inicio')->whereNotNull('hora_fin')
+            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin']);
+
+        $origen = []; $reduce = [];
+        foreach ($this->compensatoriosRango($empIds, $desde, $hasta, $anio, $mes, $quincena) as $c) {
+            $eid = (int) $c->empleado_id;
+            if ((int) $c->anio === $anio && (int) $c->mes === $mes && (int) $c->quincena === $quincena) {
+                $lo = substr((string) $c->semana_origen, 0, 10);
+                $origen[$eid][$lo] = ($origen[$eid][$lo] ?? 0) + (float) $c->horas;
+            }
+            $lc = substr((string) $c->semana_compensa, 0, 10);
+            $reduce[$eid][$lc] = ($reduce[$eid][$lc] ?? 0) + (float) $c->horas;
+        }
+
+        $toMins = fn(string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
+        $horas = [];
+        foreach ($horarios as $t) {
+            $i = $toMins($t->hora_inicio); $f = $toMins($t->hora_fin);
+            if ($f <= $i) $f += 1440;
+            $lun = Carbon::parse($t->fecha)->startOfWeek(Carbon::MONDAY)->toDateString();
+            $horas[(int) $t->empleado_id][$lun] = ($horas[(int) $t->empleado_id][$lun] ?? 0) + ($f - $i) / 60.0;
+        }
+
+        $out = [];
+        foreach ($horas as $eid => $semanas) {
+            ksort($semanas);
+            $tot = ['semanas' => [], 'extras' => 0.0, 'compensadas' => 0.0, 'a_pagar' => 0.0];
+            foreach ($semanas as $lun => $hs) {
+                $l = Carbon::parse($lun);
+                $ini = max($lun, $d); $finS = min($l->copy()->addDays(6)->toDateString(), $h);
+                $dias = Carbon::parse($ini)->diffInDays(Carbon::parse($finS)) + 1;
+                $red = $dias >= 4 ? min(44.0, (float) ($reduce[$eid][$lun] ?? 0)) : 0.0;
+                $umbral = 44.0 - $red;
+                $ex = max(0.0, $hs - $umbral);
+                $comp = min($ex, (float) ($origen[$eid][$lun] ?? 0));
+                $tot['semanas'][$lun] = [
+                    'inicio' => $lun, 'fin' => $l->copy()->addDays(6)->toDateString(),
+                    'horas' => round($hs, 2), 'umbral' => round($umbral, 2), 'reduccion' => round($red, 2),
+                    'extras' => round($ex, 2), 'compensadas' => round($comp, 2), 'a_pagar' => round($ex - $comp, 2),
+                ];
+                $tot['extras'] += $ex; $tot['compensadas'] += $comp; $tot['a_pagar'] += $ex - $comp;
+            }
+            $tot['extras'] = round($tot['extras'], 2); $tot['compensadas'] = round($tot['compensadas'], 2); $tot['a_pagar'] = round($tot['a_pagar'], 2);
+            $out[$eid] = $tot;
+        }
+        return $out;
+    }
+
+    /** Compensatorios activos generados en la quincena o que se descuentan en semanas que la tocan. */
+    public function compensatoriosRango(array $empIds, Carbon $desde, Carbon $hasta, int $anio, int $mes, int $quincena): \Illuminate\Support\Collection
+    {
+        if (empty($empIds)) return collect();
+        $lunIni = $desde->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+        return DB::connection('rrhh')->table('compensatorios_horas')
+            ->whereIn('empleado_id', $empIds)->where('estado', 'activo')
+            ->where(function ($q) use ($anio, $mes, $quincena, $lunIni, $hasta) {
+                $q->where(fn ($w) => $w->where('anio', $anio)->where('mes', $mes)->where('quincena', $quincena))
+                  ->orWhereBetween('semana_compensa', [$lunIni, $hasta->toDateString()]);
+            })
+            ->orderBy('semana_origen')->get();
     }
 
     public function getNocturnidadesMap(array $empIds, int $anioP, int $mesP, int $quincenaP): array

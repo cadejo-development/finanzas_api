@@ -165,6 +165,11 @@ class HorariosController extends RRHHBaseController
                           'hasta' => $hasta->toDateString(), 'en_curso' => $fin->gte($hoy)],
             'limite_semanal' => 44,
             'sucursales' => $this->getSucursalesParaSelector(),
+            'hoy' => $hoy->toDateString(),
+            'extras' => self::ventanaExtras($anio, $mes, $q, $hoy) + [
+                'puede_aprobar' => ($this->esGerenciaOps() || $this->esAdminRrhh()),
+                'admin' => $this->esAdminRrhh(),
+            ],
         ];
         if (empty($ids)) return response()->json($base + ['empleados' => [], 'totales' => null]);
 
@@ -243,6 +248,12 @@ class HorariosController extends RRHHBaseController
             ->orderBy('fecha_inicio')->orderBy('id')->get(['empleado_id', 'estado', 'fecha_fin_estimada'])
             ->keyBy('empleado_id');
 
+        $extSem = $svc->extrasSemanales($ids, $ini, $hasta, $anio, $mes, $q);
+        $compRows = $svc->compensatoriosRango($ids, $ini, $fin, $anio, $mes, $q)->groupBy('empleado_id');
+        $aprobEx = DB::connection('rrhh')->table('aprobaciones_horas_extras')
+            ->where('anio', $anio)->where('mes', $mes)->where('quincena', $q)
+            ->whereIn('empleado_id', $ids)->get()->keyBy('empleado_id');
+
         $filas = [];
         foreach ($emps as $e) {
             $eid = (int) $e->id;
@@ -297,14 +308,20 @@ class HorariosController extends RRHHBaseController
                 if ($f > 1440) $n += min($f, 1440 + 6 * 60) - 1440;
                 $noct += $n;
             }
-            ksort($porSemana);
-            $extras = 0.0; $semanas = [];
-            foreach ($porSemana as $w) {
-                $ex = max(0.0, $w['horas'] - 44.0);
-                $extras += $ex;
-                $semanas[] = ['inicio' => $w['inicio'], 'fin' => Carbon::parse($w['inicio'])->addDays(6)->toDateString(),
-                              'horas' => round($w['horas'], 2), 'extras' => round($ex, 2)];
+            $ex = $extSem[$eid] ?? ['semanas' => [], 'extras' => 0.0, 'compensadas' => 0.0, 'a_pagar' => 0.0];
+            $extras = $ex['a_pagar'];
+            $semanas = array_values($ex['semanas']);
+            $reducc = [];
+            $misComp = [];
+            foreach ($compRows->get($eid, collect()) as $c) {
+                $lc = substr((string) $c->semana_compensa, 0, 10);
+                $reducc[$lc] = ($reducc[$lc] ?? 0) + (float) $c->horas;
+                $misComp[] = ['id' => (int) $c->id, 'semana_origen' => substr((string) $c->semana_origen, 0, 10),
+                              'semana_compensa' => $lc, 'horas' => (float) $c->horas, 'notas' => $c->notas,
+                              'registrado_por' => $c->registrado_por,
+                              'de_esta_quincena' => (int) $c->anio === $anio && (int) $c->mes === $mes && (int) $c->quincena === $q];
             }
+            $ap = $aprobEx[$eid] ?? null;
 
             // Semanas completas programadas (control de 44 h; no cambia lo que se paga)
             $semCompletas = [];
@@ -317,8 +334,9 @@ class HorariosController extends RRHHBaseController
             ksort($semCompletas);
             $semanasControl = [];
             foreach ($semCompletas as $lun => $hs) {
+                $lim = 44.0 - min(44.0, (float) ($reducc[$lun] ?? 0));
                 $semanasControl[] = ['inicio' => $lun, 'fin' => Carbon::parse($lun)->addDays(6)->toDateString(),
-                                     'horas' => round($hs, 2), 'excede' => $hs > 44.0];
+                                     'horas' => round($hs, 2), 'limite' => $lim, 'excede' => $hs > $lim];
             }
 
             $administrativo = ($e->tipo_sucursal ?? '') !== 'operativa';
@@ -335,7 +353,11 @@ class HorariosController extends RRHHBaseController
                 'dias_programados' => (int) ($prog[$eid] ?? 0),
                 'horas'            => round($minT / 60, 2),
                 'nocturnas'        => round($noct / 60, 2),
-                'extras'           => round($extras, 2),
+                'extras'           => round($extras, 2),           // a pagar (generadas − compensadas)
+                'extras_generadas' => $ex['extras'],
+                'compensadas'      => $ex['compensadas'],
+                'compensatorios'   => $misComp,
+                'aprobacion_extras'=> $ap ? ['estado' => $ap->estado, 'horas' => (float) $ap->horas_calculadas, 'notas' => $ap->notas] : null,
                 'asuetos'          => $svc->contarAsuetosEmpleado($eid, $e->geo_departamento_id !== null ? (int) $e->geo_departamento_id : null, $asuetos, $horAsueto),
                 'ausencias'        => $misAus->count(),
                 'suspension'       => $misSusp->count(),
@@ -362,6 +384,9 @@ class HorariosController extends RRHHBaseController
                 'nocturnas' => round($col->sum('nocturnas'), 2),
                 'extras' => round($col->sum('extras'), 2),
                 'con_extras' => $col->where('extras', '>', 0)->count(),
+                'compensadas' => round($col->sum('compensadas'), 2),
+                'extras_aprobadas' => round($col->filter(fn ($r) => ($r['aprobacion_extras']['estado'] ?? null) === 'aprobada')->sum('extras'), 2),
+                'extras_pendientes' => $col->filter(fn ($r) => $r['extras'] > 0 && !in_array($r['aprobacion_extras']['estado'] ?? 'pendiente', ['aprobada', 'rechazada'], true))->count(),
                 'con_semanas_mas_44' => $col->where('semanas_mas_44', '>', 0)->count(),
                 'asuetos' => $col->sum('asuetos'),
                 'ausencias' => $col->sum('ausencias'),
@@ -372,6 +397,149 @@ class HorariosController extends RRHHBaseController
                 'dias_descontados' => round($col->sum('dias_descontados'), 2),
             ],
         ]);
+    }
+
+    /**
+     * Ventana para aprobar las extras de una quincena de trabajo: desde el día siguiente
+     * a su cierre hasta el 28 (1.ª quincena) o el 12 del mes siguiente (2.ª quincena),
+     * antes de correr la planilla que las paga (quincena vencida).
+     */
+    private static function ventanaExtras(int $anio, int $mes, int $q, Carbon $hoy): array
+    {
+        $tz = 'America/El_Salvador';
+        $fin = $q === 1 ? Carbon::create($anio, $mes, 15, 0, 0, 0, $tz) : Carbon::create($anio, $mes, 1, 0, 0, 0, $tz)->endOfMonth()->startOfDay();
+        $limite = $q === 1 ? Carbon::create($anio, $mes, 28, 0, 0, 0, $tz) : Carbon::create($anio, $mes, 1, 0, 0, 0, $tz)->addMonthNoOverflow()->day(12);
+        $desde = $fin->copy()->addDay();
+        $requiere = Carbon::create($anio, $mes, $q === 1 ? 1 : 16, 0, 0, 0, $tz)->toDateString() >= \App\Services\RRHH\PlanillaSalariosService::APROBACION_EXTRAS_DESDE;
+        return [
+            'requiere_aprobacion' => $requiere,
+            'aprobar_desde' => $desde->toDateString(),
+            'aprobar_hasta' => $limite->toDateString(),
+            'ventana_abierta' => $requiere && $hoy->gte($desde) && $hoy->lte($limite),
+        ];
+    }
+
+    private function idsPermitidosExtras(Request $request): array
+    {
+        if ($this->esAdminRrhh() || $this->esGerenciaOps()) return [];   // [] = sin restricción
+        return array_map('intval', $this->resolverEmpleadosIds($request));
+    }
+
+    /**
+     * POST /rrhh/horarios/compensatorios
+     * El gerente cambia horas extras de una semana por tiempo compensatorio (1 hora = 1 hora),
+     * que se descuenta del límite de 44 h de la semana siguiente.
+     */
+    public function crearCompensatorio(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'empleado_id'   => 'required|integer',
+            'anio'          => 'required|integer|min:2026',
+            'mes'           => 'required|integer|min:1|max:12',
+            'q'             => 'required|integer|in:1,2',
+            'semana_origen' => 'required|date',
+            'horas'         => 'required|numeric|min:0.25|max:44',
+            'notas'         => 'nullable|string|max:500',
+        ]);
+        $tz = 'America/El_Salvador';
+        $hoy = Carbon::now($tz)->startOfDay();
+        $eid = (int) $v['empleado_id'];
+        $perm = $this->idsPermitidosExtras($request);
+        if ($perm && !in_array($eid, $perm, true)) {
+            return response()->json(['message' => 'El colaborador no pertenece a tu equipo.'], 403);
+        }
+        [$anio, $mes, $q] = [(int) $v['anio'], (int) $v['mes'], (int) $v['q']];
+        $ap = DB::connection('rrhh')->table('aprobaciones_horas_extras')
+            ->where(['empleado_id' => $eid, 'anio' => $anio, 'mes' => $mes, 'quincena' => $q])->first();
+        if ($ap && in_array($ap->estado, ['aprobada', 'rechazada'], true)) {
+            return response()->json(['message' => 'Las horas extras de esta quincena ya fueron revisadas por Gerencia de Operaciones.'], 422);
+        }
+        $lun = Carbon::parse($v['semana_origen'], $tz)->startOfWeek(Carbon::MONDAY);
+        $lunComp = $lun->copy()->addWeek();
+        if ($hoy->gt($lunComp->copy()->addDays(6))) {
+            return response()->json(['message' => 'La semana siguiente ya terminó: ya no se puede dar el tiempo compensatorio.'], 422);
+        }
+        $ini = Carbon::create($anio, $mes, $q === 1 ? 1 : 16, 0, 0, 0, $tz);
+        $fin = $q === 1 ? Carbon::create($anio, $mes, 15, 0, 0, 0, $tz) : $ini->copy()->endOfMonth()->startOfDay();
+        $svc = app(\App\Services\RRHH\PlanillaSalariosService::class);
+        $sem = $svc->extrasSemanales([$eid], $ini, $fin, $anio, $mes, $q)[$eid]['semanas'][$lun->toDateString()] ?? null;
+        $disponible = $sem ? $sem['extras'] - $sem['compensadas'] : 0;
+        if ((float) $v['horas'] > $disponible + 0.001) {
+            return response()->json(['message' => "Esa semana tiene {$disponible} h extra disponibles para compensar."], 422);
+        }
+        $u = $request->user();
+        $id = DB::connection('rrhh')->table('compensatorios_horas')->insertGetId([
+            'empleado_id' => $eid, 'anio' => $anio, 'mes' => $mes, 'quincena' => $q,
+            'semana_origen' => $lun->toDateString(), 'semana_compensa' => $lunComp->toDateString(),
+            'horas' => round((float) $v['horas'], 2), 'estado' => 'activo', 'notas' => $v['notas'] ?? null,
+            'registrado_por_id' => $u?->id, 'registrado_por' => $u?->name ?? $u?->email,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        return response()->json(['ok' => true, 'id' => $id], 201);
+    }
+
+    /** DELETE /rrhh/horarios/compensatorios/{id} — anula (no borra) el compensatorio. */
+    public function anularCompensatorio(Request $request, int $id): JsonResponse
+    {
+        $c = DB::connection('rrhh')->table('compensatorios_horas')->where('id', $id)->where('estado', 'activo')->first();
+        if (!$c) return response()->json(['message' => 'Compensatorio no encontrado.'], 404);
+        $perm = $this->idsPermitidosExtras($request);
+        if ($perm && !in_array((int) $c->empleado_id, $perm, true)) {
+            return response()->json(['message' => 'El colaborador no pertenece a tu equipo.'], 403);
+        }
+        $ap = DB::connection('rrhh')->table('aprobaciones_horas_extras')
+            ->where(['empleado_id' => $c->empleado_id, 'anio' => $c->anio, 'mes' => $c->mes, 'quincena' => $c->quincena])->first();
+        if ($ap && in_array($ap->estado, ['aprobada', 'rechazada'], true)) {
+            return response()->json(['message' => 'Las horas extras de esa quincena ya fueron revisadas por Gerencia de Operaciones.'], 422);
+        }
+        DB::connection('rrhh')->table('compensatorios_horas')->where('id', $id)->update([
+            'estado' => 'anulado', 'anulado_por_id' => $request->user()?->id, 'anulado_en' => now(), 'updated_at' => now(),
+        ]);
+        return response()->json(['ok' => true]);
+    }
+
+    /**
+     * POST /rrhh/horarios/extras-aprobacion
+     * Gerencia de Operaciones aprueba (o rechaza) las horas extras de la quincena, por sucursal o por empleado.
+     * Body: { anio, mes, q, items: [{ empleado_id, estado: aprobada|rechazada|pendiente, notas? }] }
+     */
+    public function aprobarExtras(Request $request): JsonResponse
+    {
+        if (!$this->esGerenciaOps() && !$this->esAdminRrhh()) {
+            return response()->json(['message' => 'Solo Gerencia de Operaciones aprueba las horas extras.'], 403);
+        }
+        $v = $request->validate([
+            'anio' => 'required|integer|min:2026', 'mes' => 'required|integer|min:1|max:12', 'q' => 'required|integer|in:1,2',
+            'items' => 'required|array|min:1',
+            'items.*.empleado_id' => 'required|integer',
+            'items.*.estado' => 'required|in:aprobada,rechazada,pendiente',
+            'items.*.notas' => 'nullable|string|max:500',
+        ]);
+        $tz = 'America/El_Salvador';
+        $hoy = Carbon::now($tz)->startOfDay();
+        [$anio, $mes, $q] = [(int) $v['anio'], (int) $v['mes'], (int) $v['q']];
+        $vent = self::ventanaExtras($anio, $mes, $q, $hoy);
+        if (!$vent['ventana_abierta'] && !$this->esAdminRrhh()) {
+            return response()->json(['message' => "Las horas extras de esta quincena se aprueban del {$vent['aprobar_desde']} al {$vent['aprobar_hasta']}."], 422);
+        }
+        $ini = Carbon::create($anio, $mes, $q === 1 ? 1 : 16, 0, 0, 0, $tz);
+        $fin = $q === 1 ? Carbon::create($anio, $mes, 15, 0, 0, 0, $tz) : $ini->copy()->endOfMonth()->startOfDay();
+        $ids = array_map(fn ($i) => (int) $i['empleado_id'], $v['items']);
+        $ext = app(\App\Services\RRHH\PlanillaSalariosService::class)->extrasSemanales($ids, $ini, $fin, $anio, $mes, $q);
+        $u = $request->user();
+        $n = 0;
+        foreach ($v['items'] as $it) {
+            $eid = (int) $it['empleado_id'];
+            DB::connection('rrhh')->table('aprobaciones_horas_extras')->upsert([[
+                'empleado_id' => $eid, 'anio' => $anio, 'mes' => $mes, 'quincena' => $q,
+                'horas_calculadas' => $ext[$eid]['a_pagar'] ?? 0,
+                'estado' => $it['estado'], 'notas' => $it['notas'] ?? null,
+                'gestionado_por_id' => $u?->id, 'aud_usuario' => $u?->email,
+                'created_at' => now(), 'updated_at' => now(),
+            ]], ['empleado_id', 'anio', 'mes', 'quincena'], ['estado', 'notas', 'horas_calculadas', 'gestionado_por_id', 'aud_usuario', 'updated_at']);
+            $n++;
+        }
+        return response()->json(['ok' => true, 'actualizados' => $n]);
     }
 
     /**
