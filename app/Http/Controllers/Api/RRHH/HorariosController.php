@@ -248,7 +248,8 @@ class HorariosController extends RRHHBaseController
             ->orderBy('fecha_inicio')->orderBy('id')->get(['empleado_id', 'estado', 'fecha_fin_estimada'])
             ->keyBy('empleado_id');
 
-        $extSem = $svc->extrasSemanales($ids, $ini, $hasta, $anio, $mes, $q);
+        // Extras según el horario programado de toda la quincena (como el control semanal)
+        $extSem = $svc->extrasSemanales($ids, $ini, $fin, $anio, $mes, $q);
         $compRows = $svc->compensatoriosRango($ids, $ini, $fin, $anio, $mes, $q)->groupBy('empleado_id');
         $aprobEx = DB::connection('rrhh')->table('aprobaciones_horas_extras')
             ->where('anio', $anio)->where('mes', $mes)->where('quincena', $q)
