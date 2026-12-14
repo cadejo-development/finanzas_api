@@ -319,6 +319,11 @@ class PropinaCalculatorService
         // Calcular y upsert detalles por empleado
         $totalRepartido = 0.0;
 
+        // Propina adicional cargada por persona para esta quincena (tiene prioridad sobre la de cargo/sucursal)
+        $adicionalPersona = DB::connection('rrhh')->table('propina_adicional_empleado')
+            ->where('anio', $periodo->anio)->where('mes', $periodo->mes)->where('quincena', $periodo->quincena)
+            ->pluck('monto', 'empleado_id');
+
         foreach ($empDatos as $emp) {
             $ausencias = $this->calcDiasNoLaborados($emp['empleado_id'], $desde, $hasta);
             $diasNoLab = min($ausencias['dias_no_laborados'], $emp['dias_max']);
@@ -330,7 +335,9 @@ class PropinaCalculatorService
             $propinaQ       = ($fijoMensual > 0 && $diasQ > 0)
                 ? round($fijoQuincena * min($diasLab, $diasQ) / $diasQ, 2)
                 : round($propinaDiaria * $diasLab, 2);
-            $adicional      = $this->resolverAdicional($emp['cargo_id'], $periodo->sucursal_id);
+            $adicional      = isset($adicionalPersona[$emp['empleado_id']])
+                ? (float) $adicionalPersona[$emp['empleado_id']]
+                : $this->resolverAdicional($emp['cargo_id'], $periodo->sucursal_id);
             $total          = round($propinaQ + $adicional, 2);
 
             $totalRepartido += $total;

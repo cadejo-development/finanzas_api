@@ -316,6 +316,11 @@ class PropinasController extends RRHHBaseController
 
         $detalle->update($validated);
 
+        if (array_key_exists('propina_adicional', $validated)) {
+            $this->guardarAdicionalPersona((int) $periodo->anio, (int) $periodo->mes, (int) $periodo->quincena,
+                (int) $detalle->empleado_id, (float) $validated['propina_adicional'], 'Editado en el detalle');
+        }
+
         // Recalcular total del detalle
         $detalle->update([
             'total_propina' => round(
@@ -415,6 +420,217 @@ class PropinasController extends RRHHBaseController
             $fin    = Carbon::create($anio, $mes)->endOfMonth()->startOfDay();
         }
         return [$inicio->toDateString(), $fin->toDateString()];
+    }
+
+    // ─── Propina adicional por persona (carga masiva con plantilla) ─────────────
+
+    /** GET /rrhh/propinas/adicionales?anio&mes&quincena — adicionales cargados para la quincena de ventas */
+    public function adicionalesQuincena(Request $request): JsonResponse
+    {
+        $v = $request->validate(['anio' => 'required|integer', 'mes' => 'required|integer|min:1|max:12', 'quincena' => 'required|integer|in:1,2']);
+        return response()->json(['success' => true, 'data' => $this->listaAdicionales($v['anio'], $v['mes'], $v['quincena'])]);
+    }
+
+    /** GET /rrhh/propinas/adicionales/plantilla — Excel con Código, Nombre, Sucursal, Cargo, Monto, Descripción */
+    public function plantillaAdicionales(Request $request)
+    {
+        $v = $request->validate(['anio' => 'required|integer', 'mes' => 'required|integer|min:1|max:12', 'quincena' => 'required|integer|in:1,2']);
+        $filas = $this->listaAdicionales($v['anio'], $v['mes'], $v['quincena']);
+
+        $book  = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $sheet = $book->getActiveSheet();
+        $sheet->setTitle('Adicionales');
+        $sheet->fromArray(['Código', 'Nombre', 'Sucursal', 'Cargo', 'Monto', 'Descripción'], null, 'A1');
+        $i = 2;
+        foreach ($filas as $f) {
+            $sheet->fromArray([$f['codigo'], $f['nombre'], $f['sucursal'], $f['cargo'], (float) $f['monto'], $f['descripcion']], null, 'A' . $i++);
+        }
+        $sheet->getStyle('A1:F1')->getFont()->setBold(true);
+        $sheet->getStyle('E2:E1000')->getNumberFormat()->setFormatCode('#,##0.00');
+        foreach (['A' => 10, 'B' => 38, 'C' => 22, 'D' => 26, 'E' => 12, 'F' => 40] as $col => $w) {
+            $sheet->getColumnDimension($col)->setWidth($w);
+        }
+        $nota = $book->createSheet();
+        $nota->setTitle('Instrucciones');
+        $nota->fromArray([
+            ['Propina adicional por persona — quincena de VENTAS ' . $v['quincena'] . 'Q ' . str_pad($v['mes'], 2, '0', STR_PAD_LEFT) . '/' . $v['anio']],
+            ['Llene una fila por persona: Código del colaborador y Monto. Nombre, Sucursal y Cargo son solo de referencia.'],
+            ['Si la persona ya tiene un adicional cargado en esa quincena, se reemplaza por el del archivo.'],
+            ['Monto 0 o vacío quita el adicional de esa persona.'],
+            ['Se aplica a los períodos de propinas que no estén aprobados, sin recalcular el resto del período.'],
+        ], null, 'A1');
+        $nota->getColumnDimension('A')->setWidth(110);
+
+        $nombre = 'Plantilla propina adicional ' . $v['quincena'] . 'Q ' . str_pad($v['mes'], 2, '0', STR_PAD_LEFT) . '-' . $v['anio'] . '.xlsx';
+        $tmp = tempnam(sys_get_temp_dir(), 'padic');
+        (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($tmp);
+        return response()->download($tmp, $nombre, [
+            'Content-Type'                  => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'X-Archivo'                     => rawurlencode($nombre),
+            'Access-Control-Expose-Headers' => 'X-Archivo',
+        ])->deleteFileAfterSend(true);
+    }
+
+    /** POST /rrhh/propinas/adicionales/cargar (archivo .xlsx/.csv + anio, mes, quincena) */
+    public function cargarAdicionales(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'anio' => 'required|integer|min:2024', 'mes' => 'required|integer|min:1|max:12', 'quincena' => 'required|integer|in:1,2',
+            'archivo' => 'required|file|max:5120',
+        ]);
+        $ext = strtolower($request->file('archivo')->getClientOriginalExtension());
+        if (!in_array($ext, ['xlsx', 'xls', 'csv'], true)) {
+            return response()->json(['success' => false, 'message' => 'El archivo debe ser Excel (.xlsx) o CSV.'], 422);
+        }
+
+        try {
+            $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($request->file('archivo')->getRealPath());
+            if ($reader instanceof \PhpOffice\PhpSpreadsheet\Reader\Csv) {
+                $primera = (string) fgets(fopen($request->file('archivo')->getRealPath(), 'r'));
+                $reader->setDelimiter(substr_count($primera, ';') > substr_count($primera, ',') ? ';' : ',');
+                $reader->setInputEncoding(\PhpOffice\PhpSpreadsheet\Reader\Csv::GUESS_ENCODING);
+            }
+            $reader->setReadDataOnly(true);
+            $rows = $reader->load($request->file('archivo')->getRealPath())->getSheet(0)->toArray(null, true, false, false);
+        } catch (\Throwable $e) {
+            return response()->json(['success' => false, 'message' => 'No se pudo leer el archivo: ' . $e->getMessage()], 422);
+        }
+
+        // Encabezados: busca las columnas Código y Monto (y Descripción si existe)
+        $norm = fn ($s) => strtolower(trim(strtr((string) $s, ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'Á' => 'a', 'É' => 'e', 'Í' => 'i', 'Ó' => 'o', 'Ú' => 'u'])));
+        $colCod = $colMonto = $colDesc = null; $filaEnc = null;
+        foreach (array_slice($rows, 0, 10, true) as $idx => $r) {
+            foreach ($r as $c => $val) {
+                $h = $norm($val);
+                if ($colCod === null && in_array($h, ['codigo', 'cod', 'codigo empleado', 'código'], true)) $colCod = $c;
+                if ($colMonto === null && in_array($h, ['monto', 'adicional', 'propina adicional', 'valor'], true)) $colMonto = $c;
+                if ($colDesc === null && in_array($h, ['descripcion', 'concepto', 'motivo'], true)) $colDesc = $c;
+            }
+            if ($colCod !== null && $colMonto !== null) { $filaEnc = $idx; break; }
+            $colCod = $colMonto = $colDesc = null;
+        }
+        if ($filaEnc === null) {
+            return response()->json(['success' => false, 'message' => 'No encontré las columnas "Código" y "Monto". Usa la plantilla.'], 422);
+        }
+
+        $empleados = DB::connection('pgsql')->table('empleados')->whereNotNull('codigo')->get(['id', 'codigo'])
+            ->keyBy(fn ($e) => ltrim(trim((string) $e->codigo), '0'));
+
+        $cargados = 0; $quitados = 0; $errores = []; $vistos = [];
+        foreach (array_slice($rows, $filaEnc + 1, null, true) as $idx => $r) {
+            $codRaw = trim((string) ($r[$colCod] ?? ''));
+            $montoRaw = trim((string) ($r[$colMonto] ?? ''));
+            if ($codRaw === '' && $montoRaw === '') continue;
+            $fila = $idx + 1;
+            $cod = ltrim(preg_replace('/\.0+$/', '', $codRaw), '0');
+            $emp = $empleados[$cod] ?? null;
+            if (!$emp) { $errores[] = ['fila' => $fila, 'codigo' => $codRaw, 'motivo' => 'Código no existe']; continue; }
+            if (isset($vistos[$emp->id])) { $errores[] = ['fila' => $fila, 'codigo' => $codRaw, 'motivo' => 'Código repetido en el archivo (se usó la primera fila)']; continue; }
+            $vistos[$emp->id] = true;
+            $montoTxt = str_replace(['$', ' '], '', $montoRaw);
+            if (substr_count($montoTxt, ',') === 1 && !str_contains($montoTxt, '.')) $montoTxt = str_replace(',', '.', $montoTxt);
+            $montoTxt = str_replace(',', '', $montoTxt);
+            if ($montoTxt !== '' && !is_numeric($montoTxt)) { $errores[] = ['fila' => $fila, 'codigo' => $codRaw, 'motivo' => 'Monto no es un número']; continue; }
+            $monto = round((float) $montoTxt, 2);
+            if ($monto < 0) { $errores[] = ['fila' => $fila, 'codigo' => $codRaw, 'motivo' => 'Monto negativo']; continue; }
+
+            $desc = $colDesc !== null ? mb_substr(trim((string) ($r[$colDesc] ?? '')), 0, 200) : null;
+            $this->guardarAdicionalPersona($v['anio'], $v['mes'], $v['quincena'], (int) $emp->id, $monto, $desc ?: null);
+            $monto > 0 ? $cargados++ : $quitados++;
+        }
+
+        $aplicados = $this->aplicarAdicionalesAPeriodos($v['anio'], $v['mes'], $v['quincena'], array_keys($vistos));
+
+        $msg = "$cargados adicional(es) cargado(s)" . ($quitados ? ", $quitados quitado(s)" : '') . ". Aplicado(s) en $aplicados[aplicados] persona(s) de períodos sin aprobar.";
+        return response()->json([
+            'success' => true, 'message' => $msg,
+            'cargados' => $cargados, 'quitados' => $quitados, 'errores' => $errores,
+            'sin_periodo' => $aplicados['sin_periodo'], 'bloqueados' => $aplicados['bloqueados'],
+            'data' => $this->listaAdicionales($v['anio'], $v['mes'], $v['quincena']),
+        ]);
+    }
+
+    /** DELETE /rrhh/propinas/adicionales/{adicionalId} */
+    public function eliminarAdicional(int $adicionalId): JsonResponse
+    {
+        $a = DB::connection('rrhh')->table('propina_adicional_empleado')->where('id', $adicionalId)->first();
+        if (!$a) return response()->json(['success' => false, 'message' => 'No encontrado.'], 404);
+        $this->guardarAdicionalPersona((int) $a->anio, (int) $a->mes, (int) $a->quincena, (int) $a->empleado_id, 0, null);
+        $this->aplicarAdicionalesAPeriodos((int) $a->anio, (int) $a->mes, (int) $a->quincena, [(int) $a->empleado_id]);
+        return response()->json(['success' => true, 'data' => $this->listaAdicionales((int) $a->anio, (int) $a->mes, (int) $a->quincena)]);
+    }
+
+    private function guardarAdicionalPersona(int $anio, int $mes, int $q, int $empleadoId, float $monto, ?string $desc): void
+    {
+        $key = ['anio' => $anio, 'mes' => $mes, 'quincena' => $q, 'empleado_id' => $empleadoId];
+        if ($monto <= 0) {
+            DB::connection('rrhh')->table('propina_adicional_empleado')->where($key)->delete();
+            return;
+        }
+        $existe = DB::connection('rrhh')->table('propina_adicional_empleado')->where($key)->exists();
+        DB::connection('rrhh')->table('propina_adicional_empleado')->updateOrInsert($key, array_filter([
+            'monto' => round($monto, 2), 'descripcion' => $desc,
+            'cargado_por' => auth()->user()?->name, 'updated_at' => now(),
+            'created_at' => $existe ? null : now(),
+        ], fn ($x) => $x !== null));
+    }
+
+    /**
+     * Lleva el adicional (por persona o, si no tiene, el de cargo/sucursal) a los detalles de los períodos
+     * de la quincena que no estén aprobados, sin recalcular días ni reparto.
+     */
+    private function aplicarAdicionalesAPeriodos(int $anio, int $mes, int $q, array $empIds): array
+    {
+        $res = ['aplicados' => 0, 'sin_periodo' => [], 'bloqueados' => []];
+        if (!$empIds) return $res;
+        $porPersona = DB::connection('rrhh')->table('propina_adicional_empleado')
+            ->where(['anio' => $anio, 'mes' => $mes, 'quincena' => $q])->pluck('monto', 'empleado_id');
+        $periodos = PropinaPeriodo::where(['anio' => $anio, 'mes' => $mes, 'quincena' => $q])->get()->keyBy('id');
+        $detalles = PropinaDetalle::whereIn('periodo_id', $periodos->keys())->whereIn('empleado_id', $empIds)->get();
+        $cargos = DB::connection('pgsql')->table('empleados')->whereIn('id', $empIds)->pluck('cargo_id', 'id');
+        $codigos = DB::connection('pgsql')->table('empleados')->whereIn('id', $empIds)->pluck('codigo', 'id');
+
+        $tocados = [];
+        foreach ($detalles as $d) {
+            $p = $periodos[$d->periodo_id];
+            if (in_array($p->estado, ['aprobado', 'integrado'], true)) { $res['bloqueados'][] = (string) ($codigos[$d->empleado_id] ?? $d->empleado_id); continue; }
+            $adic = isset($porPersona[$d->empleado_id])
+                ? (float) $porPersona[$d->empleado_id]
+                : $this->calculator->resolverAdicional((int) ($cargos[$d->empleado_id] ?? 0), (int) $p->sucursal_id);
+            $d->update([
+                'propina_adicional' => $adic,
+                'total_propina'     => round((float) $d->propina_quincena + (float) $d->sobrante_aplicado + $adic, 2),
+            ]);
+            $tocados[$p->id] = $p;
+            $res['aplicados']++;
+        }
+        foreach ($tocados as $p) $this->recalcularTotalesPeriodo($p);
+
+        $conDetalle = $detalles->pluck('empleado_id')->map(fn ($x) => (int) $x)->all();
+        foreach ($empIds as $id) {
+            if (isset($porPersona[$id]) && !in_array((int) $id, $conDetalle, true)) $res['sin_periodo'][] = (string) ($codigos[$id] ?? $id);
+        }
+        return $res;
+    }
+
+    private function listaAdicionales(int $anio, int $mes, int $q): array
+    {
+        $rows = DB::connection('rrhh')->table('propina_adicional_empleado')
+            ->where(['anio' => $anio, 'mes' => $mes, 'quincena' => $q])->orderBy('empleado_id')->get();
+        if ($rows->isEmpty()) return [];
+        $emps = DB::connection('pgsql')->table('empleados as e')
+            ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
+            ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+            ->whereIn('e.id', $rows->pluck('empleado_id'))
+            ->get(['e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 's.nombre as sucursal', 'c.nombre as cargo'])->keyBy('id');
+        return $rows->map(fn ($r) => [
+            'id' => $r->id, 'empleado_id' => $r->empleado_id,
+            'codigo' => $emps[$r->empleado_id]->codigo ?? null,
+            'nombre' => isset($emps[$r->empleado_id]) ? trim($emps[$r->empleado_id]->nombres . ' ' . $emps[$r->empleado_id]->apellidos) : null,
+            'sucursal' => $emps[$r->empleado_id]->sucursal ?? null,
+            'cargo' => $emps[$r->empleado_id]->cargo ?? null,
+            'monto' => (float) $r->monto, 'descripcion' => $r->descripcion, 'cargado_por' => $r->cargado_por,
+        ])->sortBy(fn ($x) => (int) $x['codigo'])->values()->all();
     }
 
     private function recalcularTotalesPeriodo(PropinaPeriodo $periodo): void
