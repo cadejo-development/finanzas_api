@@ -890,11 +890,12 @@ class AuditoriaRecetasController extends Controller
                 $porCargo = DB::connection('pgsql')
                     ->table('empleados as e')
                     ->join('cargos as c', 'e.cargo_id', '=', 'c.id')
-                    ->leftJoin('users as u', 'u.id', '=', 'e.user_id')
+                    ->join('users as u', 'u.id', '=', 'e.user_id')
                     ->where('e.sucursal_id', $auditoria->sucursal_id)
                     ->where('e.activo', true)
+                    ->where('u.activo', true)
                     ->whereRaw("LOWER(c.nombre) LIKE '%gerente%' OR LOWER(c.nombre) LIKE '%jefe de cocina%' OR LOWER(c.nombre) LIKE '%chef ejecutivo%'")
-                    ->selectRaw('COALESCE(NULLIF(u.email, \'\'), e.email) AS email_destino')
+                    ->selectRaw('NULLIF(TRIM(u.email), \'\') AS email_destino')
                     ->pluck('email_destino');
 
                 // 2. Por rol: usuarios con gerente_sucursal vinculados a esa sucursal
