@@ -73,4 +73,129 @@ class AccesoUsuarioService
 
         return array_values(array_unique(array_merge($conBaja, $noShow)));
     }
+
+    // ─────────────────────────── Altas ───────────────────────────
+
+    /**
+     * Programa el acceso de un nuevo colaborador:
+     *  - con período de prueba / temporal: cuando RRHH confirme que se presentó;
+     *  - directo a planilla: el día de ingreso (si ya es hoy o pasó, de inmediato).
+     * Devuelve 'creado' | 'al_presentarse' | 'dia_ingreso'.
+     */
+    public function programarAlta(int $empleadoId, bool $esperaPresentacion, string $fechaIngreso, string $aud): string
+    {
+        $rrhh = DB::connection('rrhh');
+        $rrhh->table('accesos_pendientes')->where('empleado_id', $empleadoId)->where('estado', 'pendiente')
+            ->update(['estado' => 'cancelado', 'procesado_en' => now(), 'updated_at' => now()]);
+
+        if (!$esperaPresentacion && $fechaIngreso <= now()->toDateString()) {
+            $this->crearAcceso($empleadoId, $aud);
+            return 'creado';
+        }
+        $rrhh->table('accesos_pendientes')->insert([
+            'empleado_id' => $empleadoId,
+            'condicion'   => $esperaPresentacion ? 'se_presento' : 'fecha',
+            'fecha'       => $esperaPresentacion ? null : $fechaIngreso,
+            'estado'      => 'pendiente',
+            'aud_usuario' => $aud,
+            'created_at'  => now(),
+            'updated_at'  => now(),
+        ]);
+        return $esperaPresentacion ? 'al_presentarse' : 'dia_ingreso';
+    }
+
+    /** Se confirmó que se presentó: crear el acceso programado (si lo hay). */
+    public function alPresentarse(int $empleadoId, string $aud): bool
+    {
+        $pend = DB::connection('rrhh')->table('accesos_pendientes')
+            ->where('empleado_id', $empleadoId)->where('estado', 'pendiente')->where('condicion', 'se_presento')->first();
+        if (!$pend) return false;
+        $this->crearAcceso($empleadoId, $aud);
+        DB::connection('rrhh')->table('accesos_pendientes')->where('id', $pend->id)
+            ->update(['estado' => 'creado', 'procesado_en' => now(), 'updated_at' => now()]);
+        return true;
+    }
+
+    /** No se presentó / baja antes del ingreso: no se crea el acceso. */
+    public function cancelarAlta(int $empleadoId): void
+    {
+        DB::connection('rrhh')->table('accesos_pendientes')->where('empleado_id', $empleadoId)->where('estado', 'pendiente')
+            ->update(['estado' => 'cancelado', 'procesado_en' => now(), 'updated_at' => now()]);
+    }
+
+    /** Diario: accesos de ingresos directos cuya fecha ya llegó. Devuelve cuántos creó. */
+    public function procesarProgramados(): int
+    {
+        $pend = DB::connection('rrhh')->table('accesos_pendientes')
+            ->where('estado', 'pendiente')->where('condicion', 'fecha')
+            ->where('fecha', '<=', now()->toDateString())->get();
+        $n = 0;
+        foreach ($pend as $p) {
+            $activo = DB::connection('pgsql')->table('empleados')->where('id', $p->empleado_id)->value('activo');
+            if (!$activo) { $this->cancelarAlta((int) $p->empleado_id); continue; }
+            try {
+                $this->crearAcceso((int) $p->empleado_id, 'sistema:accesos-programados');
+                DB::connection('rrhh')->table('accesos_pendientes')->where('id', $p->id)
+                    ->update(['estado' => 'creado', 'procesado_en' => now(), 'updated_at' => now()]);
+                $n++;
+            } catch (\Throwable $e) {
+                Log::warning('Acceso programado no creado', ['empleado_id' => $p->empleado_id, 'error' => $e->getMessage()]);
+            }
+        }
+        return $n;
+    }
+
+    /**
+     * Crea (o reactiva, en reingresos) el usuario del portal y envía la bienvenida.
+     * Devuelve true si envió bienvenida.
+     */
+    public function crearAcceso(int $empleadoId, string $aud): bool
+    {
+        $pg  = DB::connection('pgsql');
+        $emp = $pg->table('empleados')->where('id', $empleadoId)->first();
+        $email = strtolower(trim((string) ($emp->email ?? '')));
+        if (!$emp || $email === '') return false;
+
+        $nombre   = trim("{$emp->nombres} {$emp->apellidos}");
+        $password = env('DEFAULT_EMPLOYEE_PASSWORD', 'C@dejo2026');
+        $ahora    = now();
+        $bienvenida = false;
+
+        $user = $pg->table('users')->whereRaw('LOWER(email) = ?', [$email])->first();
+        if ($user) {
+            if (!$user->activo) {
+                $pg->table('users')->where('id', $user->id)->update([
+                    'activo' => true, 'password' => \Illuminate\Support\Facades\Hash::make($password),
+                    'force_password_change' => true, 'aud_usuario' => $aud . ':reingreso', 'updated_at' => $ahora,
+                ]);
+                $bienvenida = true;
+            }
+            $userId = $user->id;
+        } else {
+            $userId = $pg->table('users')->insertGetId([
+                'name' => $nombre, 'email' => $email,
+                'password' => \Illuminate\Support\Facades\Hash::make($password),
+                'activo' => true, 'force_password_change' => true,
+                'sucursal_id' => $emp->sucursal_id, 'aud_usuario' => $aud,
+                'created_at' => $ahora, 'updated_at' => $ahora,
+            ]);
+            $bienvenida = true;
+        }
+        $pg->table('role_user')->insertOrIgnore(['user_id' => $userId, 'role_id' => 24, 'created_at' => $ahora, 'updated_at' => $ahora]);
+        $pg->table('empleados')->where('id', $empleadoId)->update(['user_id' => $userId, 'updated_at' => $ahora]);
+
+        if ($bienvenida) {
+            try {
+                \Illuminate\Support\Facades\Mail::to($email)->send(new \App\Mail\RRHH\BienvenidaEmpleadoMail(
+                    nombreEmpleado:   $nombre,
+                    emailEmpleado:    $email,
+                    passwordTemporal: $password,
+                    portalUrl:        rtrim(config('app.frontend_rrhh_url', 'https://portal.cervezacadejo.com'), '/'),
+                ));
+            } catch (\Throwable $e) {
+                Log::warning("Bienvenida no enviada (empleado #{$empleadoId}): " . $e->getMessage());
+            }
+        }
+        return $bienvenida;
+    }
 }

@@ -217,7 +217,8 @@ class IngresoPersonalController extends RRHHBaseController
                             'no_show'
                         );
                     }
-                    // Sin acceso al portal: desactivar usuario y cerrar sesiones
+                    // Sin acceso al portal: cancelar el programado, desactivar usuario y cerrar sesiones
+                    app(\App\Services\RRHH\AccesoUsuarioService::class)->cancelarAlta((int) $ingreso->empleado_id);
                     app(\App\Services\RRHH\AccesoUsuarioService::class)->desactivarPorBaja((int) $ingreso->empleado_id, Auth::user()->email . ':no_show');
                     $empNoShow?->update([
                         'activo'      => false,
@@ -266,6 +267,12 @@ class IngresoPersonalController extends RRHHBaseController
                     );
                 }
                 $contratoPS = $this->autoGenerarContratoPS($ingreso);
+                // Acceso al portal y bienvenida: hasta que se presenta
+                try {
+                    app(\App\Services\RRHH\AccesoUsuarioService::class)->alPresentarse((int) $ingreso->empleado_id, Auth::user()->email);
+                } catch (\Throwable $e) {
+                    Log::warning('IngresoPersonal: acceso no creado', ['empleado_id' => $ingreso->empleado_id, 'error' => $e->getMessage()]);
+                }
             }
 
             $ingreso->load('periodoPrueba');

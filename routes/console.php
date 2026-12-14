@@ -7,6 +7,7 @@ use App\Console\Commands\AlertasVacacionesVencimiento;
 use App\Console\Commands\CerrarAuditoriasVencidas;
 use App\Console\Commands\AplicarTrasladosPendientes;
 use App\Console\Commands\AplicarCambiosSalariales;
+use App\Console\Commands\ActivarAccesosProgramados;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -60,3 +61,9 @@ Schedule::command(AplicarCambiosSalariales::class)
 
 // NOTA: sync-brilo-stock NO corre desde App Runner — requiere VPN FortiClient hacia Brilo.
 // Se ejecuta localmente con Windows Task Scheduler. Ver database/sync_brilo_scheduler.ps1
+
+// Accesos al portal de ingresos directos: el día de ingreso
+Schedule::command(ActivarAccesosProgramados::class)
+    ->dailyAt('06:10')
+    ->withoutOverlapping()
+    ->onOneServer();

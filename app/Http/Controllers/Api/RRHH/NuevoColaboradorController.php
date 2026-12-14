@@ -580,63 +580,9 @@ class NuevoColaboradorController extends RRHHBaseController
                     ->update(['plaza_id' => $plazaId, 'updated_at' => $ahora]);
             }
 
-            // ── 10. Cuenta de usuario (pgsql) ──────────────────────────────
+            // ── 10. Cuenta de usuario: se programa después de la transacción ──
             $cuentaCreada   = false;
             $bienvenidaMail = null;
-            if (($data['crear_cuenta'] ?? false) && $emailLower) {
-                $defaultPassword = env('DEFAULT_EMPLOYEE_PASSWORD', 'C@dejo2026');
-
-                $userExistente = DB::connection('pgsql')
-                    ->table('users')->whereRaw('LOWER(email) = ?', [$emailLower])->first();
-
-                if ($userExistente) {
-                    DB::connection('pgsql')->table('empleados')
-                        ->where('id', $empleadoId)
-                        ->update(['user_id' => $userExistente->id, 'updated_at' => $ahora]);
-
-                    // Reingreso: la cuenta quedó inactiva con la baja → reactivarla con contraseña temporal
-                    if (!$userExistente->activo) {
-                        DB::connection('pgsql')->table('users')->where('id', $userExistente->id)->update([
-                            'activo'                => true,
-                            'password'              => Hash::make($defaultPassword),
-                            'force_password_change' => true,
-                            'aud_usuario'           => 'nuevo_colaborador:reingreso',
-                            'updated_at'            => $ahora,
-                        ]);
-                        DB::connection('pgsql')->table('role_user')->insertOrIgnore([
-                            'user_id' => $userExistente->id, 'role_id' => 24, 'created_at' => $ahora, 'updated_at' => $ahora,
-                        ]);
-                        $cuentaCreada   = true;
-                        $bienvenidaMail = compact('nombre', 'emailLower', 'defaultPassword');
-                    }
-                } else {
-                    $userId = DB::connection('pgsql')->table('users')->insertGetId([
-                        'name'                  => $nombre,
-                        'email'                 => $emailLower,
-                        'password'              => Hash::make($defaultPassword),
-                        'activo'                => true,
-                        'force_password_change' => true,
-                        'sucursal_id'           => $data['sucursal_id'] ?? null,
-                        'aud_usuario'           => 'nuevo_colaborador',
-                        'created_at'            => $ahora,
-                        'updated_at'            => $ahora,
-                    ]);
-
-                    DB::connection('pgsql')->table('role_user')->insertOrIgnore([
-                        'user_id'    => $userId,
-                        'role_id'    => 24,
-                        'created_at' => $ahora,
-                        'updated_at' => $ahora,
-                    ]);
-
-                    DB::connection('pgsql')->table('empleados')
-                        ->where('id', $empleadoId)
-                        ->update(['user_id' => $userId, 'updated_at' => $ahora]);
-
-                    $cuentaCreada   = true;
-                    $bienvenidaMail = compact('nombre', 'emailLower', 'defaultPassword');
-                }
-            }
 
             // Historial de la plaza: ingreso con fecha efectiva = fecha de ingreso y usuario responsable
             $plazaFinal = DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->value('plaza_id');
@@ -652,19 +598,15 @@ class NuevoColaboradorController extends RRHHBaseController
 
             }); // fin pgsql transaction
 
-            // Email de bienvenida fuera de la transacción (no debe bloquearla)
-            if ($bienvenidaMail) {
-                try {
-                    $portal = rtrim(config('app.frontend_rrhh_url', 'https://portal.cervezacadejo.com'), '/');
-                    Mail::to($bienvenidaMail['emailLower'])->send(new BienvenidaEmpleadoMail(
-                        nombreEmpleado:   $bienvenidaMail['nombre'],
-                        emailEmpleado:    $bienvenidaMail['emailLower'],
-                        passwordTemporal: $bienvenidaMail['defaultPassword'],
-                        portalUrl:        $portal,
-                    ));
-                } catch (\Throwable $e) {
-                    \Log::warning("Bienvenida no enviada a {$bienvenidaMail['emailLower']}: " . $e->getMessage());
-                }
+            // Acceso al portal y bienvenida:
+            //  - con período de prueba o temporal: cuando RRHH confirme que se presentó;
+            //  - directo a planilla: el día de ingreso.
+            $acceso = null;
+            if (($data['crear_cuenta'] ?? false) && $emailLower) {
+                $acceso = app(\App\Services\RRHH\AccesoUsuarioService::class)->programarAlta(
+                    (int) $empleadoId, $esTemporal || $tienePeriodoPrueba, $data['fecha_ingreso'], $audUsuario
+                );
+                $cuentaCreada = $acceso === 'creado';
             }
 
             return response()->json([
@@ -672,6 +614,7 @@ class NuevoColaboradorController extends RRHHBaseController
                 'message'       => 'Colaborador creado correctamente.',
                 'empleado_id'   => $empleadoId,
                 'cuenta_creada' => $cuentaCreada,
+                'acceso'        => $acceso,
             ], 201);
         });
     }
