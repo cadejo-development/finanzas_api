@@ -319,7 +319,6 @@ class PlanillaSPController extends RRHHBaseController
                     $agregados++;
                 }
 
-                $this->quitarLosDeSalarios($planilla);
                 $this->recalcularTotales($planilla);
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
@@ -415,7 +414,6 @@ class PlanillaSPController extends RRHHBaseController
                     'notas'                => $validated['notas'] ?? null,
                 ]);
 
-                $this->quitarLosDeSalarios($planilla);
                 $this->recalcularTotales($planilla);
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
@@ -497,7 +495,6 @@ class PlanillaSPController extends RRHHBaseController
             DB::connection('rrhh')->beginTransaction();
             try {
                 $linea->update($validated);
-                $this->quitarLosDeSalarios($planilla);
                 $this->recalcularTotales($planilla);
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
@@ -809,7 +806,6 @@ class PlanillaSPController extends RRHHBaseController
                 }
 
                 // ── 4. Recalcular totales ─────────────────────────────────────
-                $this->quitarLosDeSalarios($planilla);
                 $this->recalcularTotales($planilla);
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
@@ -819,9 +815,7 @@ class PlanillaSPController extends RRHHBaseController
 
             return response()->json([
                 'success'             => true,
-                'message'             => "Recalculado: {$agregadosHonorarios} honorario(s), {$agregadosIngreso} nuevo(s) ingreso."
-                    . ($this->quitadosPorSalarios ? " Se quitaron {$this->quitadosPorSalarios} que ya están en la planilla de salarios de la quincena." : ''),
-                'quitados_por_salarios' => $this->quitadosPorSalarios,
+                'message'             => "Recalculado: {$agregadosHonorarios} honorario(s), {$agregadosIngreso} nuevo(s) ingreso.",
                 'agregados_honorarios' => $agregadosHonorarios,
                 'agregados_ingreso'   => $agregadosIngreso,
                 'data'                => $planilla->fresh()->load('lineas'),
@@ -991,7 +985,6 @@ class PlanillaSPController extends RRHHBaseController
                     $agregados++;
                 }
 
-                $this->quitarLosDeSalarios($planilla);
                 $this->recalcularTotales($planilla);
                 DB::connection('rrhh')->commit();
             } catch (\Throwable $e) {
@@ -1231,26 +1224,5 @@ class PlanillaSPController extends RRHHBaseController
                 $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
             })
             ->pluck('empleado_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
-    }
-
-    /** Cuántas líneas quitó quitarLosDeSalarios en esta petición. */
-    private int $quitadosPorSalarios = 0;
-
-    /**
-     * Nadie cobra dos veces la misma quincena: quien ya tiene línea activa en la planilla
-     * de salarios de la misma quincena se quita de honorarios (manda salarios, como en BRILO).
-     */
-    private function quitarLosDeSalarios(PlanillaSP $planilla): int
-    {
-        if (!$planilla->quincena) return 0;
-        $enSalarios = DB::connection('rrhh')->table('planilla_lineas as pl')
-            ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
-            ->where('p.anio', $planilla->anio)->where('p.mes', $planilla->mes)->where('p.quincena', $planilla->quincena)
-            ->where('p.tipo_planilla', 'salarios')->where('pl.estado', 'activo')
-            ->pluck('pl.empleado_id')->unique()->all();
-        if (!$enSalarios) return 0;
-        $n = PlanillaSPLinea::where('planilla_sp_id', $planilla->id)->whereIn('empleado_id', $enSalarios)->delete();
-        $this->quitadosPorSalarios += $n;
-        return $n;
     }
 }
