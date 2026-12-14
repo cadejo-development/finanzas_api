@@ -61,7 +61,8 @@ class ContratoEmpleadoController extends RRHHBaseController
             '{{nacionalidad}}'    => ['label' => 'Nacionalidad',              'fuente' => 'Datos Personales'],
             '{{profesion}}'       => ['label' => 'Profesión u Oficio',        'fuente' => 'Datos Personales'],
             '{{domicilio}}'       => ['label' => 'Domicilio',                 'fuente' => 'Datos Personales'],
-            '{{dui}}'             => ['label' => 'Número de DUI',             'fuente' => 'Documentos'],
+            '{{dui}}'             => ['label' => 'Número de DUI (o NIT si es extranjero)', 'fuente' => 'Documentos'],
+            '{{documento_identidad}}' => ['label' => 'Número de DUI (o NIT si es extranjero)', 'fuente' => 'Documentos'],
             '{{dui_expedido_en}}' => ['label' => 'Lugar de expedición DUI',   'fuente' => 'Documentos'],
             '{{dui_fecha_exp}}'   => ['label' => 'Fecha de expedición DUI',   'fuente' => 'Documentos'],
             '{{isss}}'            => ['label' => 'Número de ISSS',            'fuente' => 'Documentos'],
@@ -88,8 +89,12 @@ class ContratoEmpleadoController extends RRHHBaseController
         $fake->empleado_id = $empleadoId;
         $vars = $this->buildVars($fake);
 
+        // Extranjeros: el NIT sustituye al DUI (con él se autoriza el trabajo y se retienen impuestos)
+        $usaNit = trim((string) ($vars['{{dui}}'] ?? '')) === '' && trim((string) ($vars['{{nit}}'] ?? '')) !== '';
+
         $faltantes = [];
         foreach ($requeridas as $var) {
+            if ($usaNit && in_array($var, ['{{dui}}', '{{dui_expedido_en}}', '{{dui_fecha_exp}}'], true)) continue;
             if (trim((string) ($vars[$var] ?? '')) === '') {
                 $faltantes[] = ['variable' => $var, 'label' => $meta[$var]['label'], 'fuente' => $meta[$var]['fuente']];
             }
@@ -357,7 +362,7 @@ class ContratoEmpleadoController extends RRHHBaseController
 
         // ── Datos personales desde rrhh ──────────────────────────────────────
         $datosPersonales = null;
-        $dui = $isss = $afp = null;
+        $dui = $isss = $afp = $nit = null;
 
         if ($contrato->empleado_id) {
             $datosPersonales = DB::connection('rrhh')
@@ -372,6 +377,7 @@ class ContratoEmpleadoController extends RRHHBaseController
                 ->keyBy(fn($d) => strtolower($d->tipo));
 
             $dui  = $docs->get('dui');
+            $nit  = $docs->get('nit');   // extranjeros: permiso de trabajo y retenciones con NIT
             $isss = $docs->get('isss');
             $afp  = $docs->get('afp') ?? $docs->get('nup') ?? $docs->get('afp/nup');
         }
@@ -400,6 +406,10 @@ class ContratoEmpleadoController extends RRHHBaseController
             ? Carbon::parse($dui->fecha_emision)->locale('es')->isoFormat('D [de] MMMM [de] YYYY')
             : '';
         $isssNum   = $isss?->numero ?? '';
+        $nitNum    = $nit?->numero ?? '';
+        // Documento de identidad para el contrato: DUI (salvadoreños) o NIT (extranjeros)
+        $docIdentidad = $duiNum !== '' ? "Documento Único de Identidad número {$duiNum}"
+            : ($nitNum !== '' ? "Número de Identificación Tributaria {$nitNum}" : '');
         $afpNum    = $afp?->numero ?? '';
 
         // ── Estado civil / género ────────────────────────────────────────────
@@ -460,6 +470,8 @@ class ContratoEmpleadoController extends RRHHBaseController
             '{{salario}}'             => $salarioFmt,
             '{{salario_letras}}'      => $salarioLetras,
             '{{dui}}'                 => $duiNum,
+            '{{nit}}'                 => $nitNum,
+            '{{documento_identidad}}' => $docIdentidad,
             '{{dui_expedido_en}}'     => $duiLugar,
             '{{dui_fecha_exp}}'       => $duiFechaExp,
             '{{isss}}'                => $isssNum,
