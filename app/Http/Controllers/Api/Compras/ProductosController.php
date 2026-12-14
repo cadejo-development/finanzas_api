@@ -39,6 +39,9 @@ class ProductosController extends Controller
             if ($prefijo = $request->query('prefijo')) {
                 $query->whereHas('categoria', fn ($q) => $q->where('key', 'ilike', $prefijo . '%'));
             }
+            if ($pais = $request->query('pais')) {
+                $query->where('pais', $pais);
+            }
             if ($search = $request->query('search')) {
                 $query->where(fn ($q) => $q->whereRaw('unaccent(lower(nombre)) ilike unaccent(lower(?))', ["%{$search}%"])->orWhere('codigo', 'ilike', "%{$search}%"));
             }
@@ -124,6 +127,11 @@ class ProductosController extends Controller
                     ->where('r.activa', true)
                     ->whereNotNull('r.codigo_origen');
             });
+        }
+
+        // Filtro por país: 'SV' | 'GT'
+        if ($pais = $request->query('pais')) {
+            $query->where('pais', $pais);
         }
 
         // Filtro por origen: 'restaurante' | 'centro_produccion'
