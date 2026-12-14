@@ -290,8 +290,8 @@ class CentroReportesController extends Controller
      * GET /rrhh/reportes/remesa-banco/prn?tipo&anio&mes&quincena&numero&fecha
      * Archivo de transferencias en el formato del BAC (.PRN, ancho fijo, ISO-8859-1, CRLF):
      *   Encabezado (61): B + cliente(5) + planilla(4) + 25 esp + fecha AAAAMMDD + total centavos (13, der.) + registros (5, der.)
-     *   Detalle (131):   T + cliente(5) + planilla(4) + cuenta (20, izq.) + correlativo+fecha (13, der.)
-     *                    + monto centavos (13, der.) + 5 esp + concepto (61, izq.) + DUI 9 dígitos
+     *   Detalle (131):   T + cliente(5) + planilla(4) + documento DUI 9 / NIT 14 (20, izq.) + correlativo+fecha (13, der.)
+     *                    + monto centavos (13, der.) + 5 esp + concepto (61, izq.) + número de cuenta (9, der.)
      * Solo transferencias: quedan fuera los marcados con cheque y quienes no tienen cuenta.
      */
     public function remesaBancoPrn(Request $request)
@@ -318,8 +318,9 @@ class CentroReportesController extends Controller
 
         $trans = collect($datos['filas'])->filter(fn ($r) => $r['forma_pago'] === 'Transferencia' && $r['numero_cuenta'] !== '')
             ->sortBy(fn ($r) => str_pad((string) $r['codigo'], 10, '0', STR_PAD_LEFT))->values();
-        $duis = DB::connection('rrhh')->table('expediente_documentos')->where('tipo', 'dui')
-            ->whereIn('empleado_id', $trans->pluck('empleado_id'))->pluck('numero', 'empleado_id');
+        $docs = DB::connection('rrhh')->table('expediente_documentos')->whereIn('tipo', ['dui', 'nit'])
+            ->whereIn('empleado_id', $trans->pluck('empleado_id'))->get(['empleado_id', 'tipo', 'numero'])
+            ->groupBy('empleado_id')->map(fn ($g) => $g->firstWhere('tipo', 'dui')->numero ?? $g->firstWhere('tipo', 'nit')->numero ?? '');
 
         $mayus = fn ($s) => mb_strtoupper(trim(preg_replace('/\s+/', ' ', (string) $s)), 'UTF-8');
         $lineas = []; $total = 0;
@@ -328,14 +329,14 @@ class CentroReportesController extends Controller
             $total += $cent;
             $cuenta = preg_replace('/\D/', '', $r['numero_cuenta']);
             $concepto = mb_substr('Pago Planilla ' . mb_substr($desc, 0, 16) . ' ' . $mayus($r['nombres'] . ' ' . $r['apellidos']), 0, 61);
-            $dui = substr(preg_replace('/\D/', '', (string) ($duis[$r['empleado_id']] ?? '')), 0, 9);
+            $doc = substr(preg_replace('/\D/', '', (string) ($docs[$r['empleado_id']] ?? '')), 0, 20);
             $lineas[] = 'T' . self::BAC_CLIENTE . $numero
-                . str_pad(substr($cuenta, 0, 20), 20)
+                . str_pad($doc, 20)
                 . str_pad(($i + 1) . $fecha, 13, ' ', STR_PAD_LEFT)
                 . str_pad((string) $cent, 13, ' ', STR_PAD_LEFT)
                 . str_repeat(' ', 5)
                 . $concepto . str_repeat(' ', 61 - mb_strlen($concepto))
-                . str_pad($dui, 9, ' ', STR_PAD_LEFT);
+                . str_pad($cuenta, 9, ' ', STR_PAD_LEFT);
         }
         $enc = 'B' . self::BAC_CLIENTE . $numero . str_repeat(' ', 25) . $fecha
             . str_pad((string) $total, 13, ' ', STR_PAD_LEFT) . str_pad((string) count($lineas), 5, ' ', STR_PAD_LEFT);
