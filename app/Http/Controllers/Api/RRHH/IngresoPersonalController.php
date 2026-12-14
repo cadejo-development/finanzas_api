@@ -35,6 +35,37 @@ class IngresoPersonalController extends RRHHBaseController
 
         $ingresos = $query->get();
 
+        // ── Solo casos abiertos ──────────────────────────────────────────────
+        // Fuera: no se presentó, no aprobado, renuncia, desvinculado, empleado inactivo o con baja.
+        // Aprobados: pasan a RRHH (salen del listado de jefaturas); RRHH los ve hasta emitir el definitivo.
+        $ids = $ingresos->pluck('empleado_id')->filter()->unique()->values()->all();
+        $activos = $ids ? DB::connection('pgsql')->table('empleados')->whereIn('id', $ids)->where('activo', true)->pluck('id')->map(fn ($v) => (int) $v)->all() : [];
+        $conBaja = $ids ? DB::connection('rrhh')->table('desvinculaciones')
+            ->whereIn('empleado_id', array_map('strval', $ids))
+            ->where(function ($q) { $q->whereNull('estado')->orWhereNotIn('estado', ['retractada', 'rechazado']); })
+            ->pluck('empleado_id')->map(fn ($v) => (int) $v)->all() : [];
+        $contratos = $ids ? DB::connection('rrhh')->table('contratos_empleado as ce')
+            ->join('tipos_contrato as tc', 'tc.id', '=', 'ce.tipo_contrato_id')
+            ->whereIn('ce.empleado_id', $ids)->where('ce.estado', '!=', 'cancelado')
+            ->get(['ce.empleado_id', 'tc.es_periodo_prueba', 'tc.duracion_dias', 'tc.codigo']) : collect();
+        $conContrato   = $contratos->pluck('empleado_id')->map(fn ($v) => (int) $v)->unique()->all();
+        $conDefinitivo = $contratos->filter(fn ($t) => !$t->es_periodo_prueba && $t->duracion_dias === null
+            && !str_starts_with((string) $t->codigo, 'TEMP'))->pluck('empleado_id')->map(fn ($v) => (int) $v)->unique()->all();
+
+        $ingresos = $ingresos->filter(function ($ing) use ($esRrhh, $activos, $conBaja, $conDefinitivo) {
+            $emp = (int) $ing->empleado_id;
+            if ($ing->confirmacion === 'no_show') return false;
+            if ($emp && (!in_array($emp, $activos, true) || in_array($emp, $conBaja, true))) return false;
+            $estado = $ing->periodoPrueba?->estado;
+            if (in_array($estado, ['no_aprobado', 'renuncia', 'desvinculado'], true)) return false;
+            if ($estado === 'aprobado') return $esRrhh && !in_array($emp, $conDefinitivo, true);
+            return true;
+        })->values()->map(function ($ing) use ($conContrato, $conDefinitivo) {
+            $ing->tiene_contrato   = in_array((int) $ing->empleado_id, $conContrato, true);
+            $ing->tiene_definitivo = in_array((int) $ing->empleado_id, $conDefinitivo, true);
+            return $ing;
+        });
+
         // Adjuntar estado del perfil del cargo (cross-DB: pgsql)
         $empleadoIds = $ingresos->pluck('empleado_id')->unique()->filter()->values()->all();
         if (!empty($empleadoIds)) {
