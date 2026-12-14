@@ -33,6 +33,7 @@ use App\Http\Controllers\Api\Compras\BrewLevaduraLotesController;
 use App\Http\Controllers\Api\Compras\BrewMedicionesController;
 use App\Http\Controllers\Api\Compras\BrewTastingController;
 use App\Http\Controllers\Api\Compras\BrewAuditoriasController;
+use App\Http\Controllers\Api\Compras\BrewKpiController;
 use App\Http\Controllers\Api\PortalController;
 use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\RRHH\CatalogosRRHHController;
@@ -426,6 +427,17 @@ Route::prefix('compras')->middleware(['auth:sanctum', 'view-as'])->group(functio
         Route::put('auditorias/{id}/scores',            [BrewAuditoriasController::class, 'saveScores']);
         Route::put('auditorias/{id}/findings',          [BrewAuditoriasController::class, 'saveFindings']);
         Route::post('auditorias/{id}/seguimientos',     [BrewAuditoriasController::class, 'storeSeguimiento']);
+
+        // KPI Perfil de Cerveza
+        Route::get('kpi/catalog',                       [BrewKpiController::class, 'catalogIndex']);
+        Route::post('kpi/catalog',                      [BrewKpiController::class, 'catalogStore']);
+        Route::put('kpi/catalog/{id}',                  [BrewKpiController::class, 'catalogUpdate']);
+        Route::delete('kpi/catalog/{id}',               [BrewKpiController::class, 'catalogDestroy']);
+        Route::get('kpi/records',                       [BrewKpiController::class, 'index']);
+        Route::post('kpi/records',                      [BrewKpiController::class, 'store']);
+        Route::post('kpi/records/bulk',                 [BrewKpiController::class, 'bulkStore']);
+        Route::put('kpi/records/{id}',                  [BrewKpiController::class, 'update']);
+        Route::delete('kpi/records/{id}',               [BrewKpiController::class, 'destroy']);
 
         // Catálogos (Brilo + local)
         Route::prefix('catalogos')->group(function () {
