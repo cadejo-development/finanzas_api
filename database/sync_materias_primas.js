@@ -252,7 +252,7 @@ async function main() {
   if (!DRY_RUN) {
     const pCols = [
       'categoria_id', 'codigo', 'codigo_origen', 'nombre',
-      'unidad', 'precio', 'costo', 'origen', 'activo',
+      'unidad', 'precio', 'costo', 'origen', 'activo', 'pais',
       'aud_usuario', 'created_at', 'updated_at',
     ];
     // Actualizar nombre, costo, precio, unidad y categoria si ya existe (por codigo)
@@ -265,6 +265,7 @@ async function main() {
       unidad       = EXCLUDED.unidad,
       categoria_id = EXCLUDED.categoria_id,
       activo       = EXCLUDED.activo,
+      pais         = COALESCE(productos.pais, 'SV'),
       updated_at   = EXCLUDED.updated_at
       WHERE productos.modificado_localmente = false`;
 
@@ -280,6 +281,7 @@ async function main() {
         parseFloat(mp.costo)  || 0,
         'restaurante',
         mp.activo ? true : false,
+        'SV',
         'sync_mp',
         now,
         now,
