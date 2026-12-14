@@ -19,7 +19,12 @@ class BrewLotesController extends Controller
 {
     public function index(Request $request)
     {
-        $q = BrewLote::with('receta:id,nombre,estilo,codigo');
+        $paraRepatch = $request->boolean('para_repatch');
+        $with = ['receta:id,nombre,estilo,codigo'];
+        if ($paraRepatch) {
+            $with[] = 'fermentacion:brew_lote_id,levadura_nombre,levadura_cantidad_g';
+        }
+        $q = BrewLote::with($with);
         if ($request->filled('estado')) {
             $q->where('estado', $request->estado);
         }
@@ -31,6 +36,12 @@ class BrewLotesController extends Controller
                 $sq->whereRaw('LOWER(codigo_lote) LIKE ?', ['%' . strtolower($request->q) . '%'])
                    ->orWhereRaw('LOWER(cervecero) LIKE ?', ['%' . strtolower($request->q) . '%']);
             });
+        }
+        if ($paraRepatch) {
+            // Solo lotes que tienen fermentacion registrada con levadura seca
+            $q->whereHas('fermentacion', fn($fq) =>
+                $fq->whereNotNull('levadura_cantidad_g')->where('levadura_cantidad_g', '>', 0)
+            );
         }
         return $q->orderBy('fecha_coccion', 'desc')->get();
     }
@@ -304,6 +315,16 @@ class BrewLotesController extends Controller
         });
 
         return $lote->load(['receta:id,nombre,estilo,codigo']);
+    }
+
+    public function update(Request $request, $id)
+    {
+        $lote = BrewLote::findOrFail($id);
+        $data = $request->validate([
+            'codigo_lote' => "required|string|max:30|unique:compras.brew_lotes,codigo_lote,{$id}",
+        ]);
+        $lote->update($data);
+        return response()->json(['codigo_lote' => $lote->codigo_lote]);
     }
 
     // ─── Gestión de número de cocciones ─────────────────────────────────────

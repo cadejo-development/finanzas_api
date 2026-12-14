@@ -378,6 +378,7 @@ Route::prefix('compras')->middleware(['auth:sanctum', 'view-as'])->group(functio
         Route::get('lotes',                    [BrewLotesController::class, 'index']);
         Route::post('lotes',                   [BrewLotesController::class, 'store']);
         Route::get('lotes/{id}',               [BrewLotesController::class, 'show']);
+        Route::patch('lotes/{id}',             [BrewLotesController::class, 'update']);
         Route::get('lotes/{id}/reporte',       [BrewLotesController::class, 'reporte']);
 
         // Etapas del wizard
