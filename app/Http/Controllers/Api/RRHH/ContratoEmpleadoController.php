@@ -23,27 +23,37 @@ class ContratoEmpleadoController extends RRHHBaseController
      */
     public function validarDatos(Request $request, int $empleadoId): JsonResponse
     {
-        $plantillaId = $request->query('plantilla_id');
+        $faltantes = $this->faltantesContrato(
+            $empleadoId,
+            $request->query('plantilla_id') ? (int) $request->query('plantilla_id') : null,
+            $request->query('tipo_contrato_id') ? (int) $request->query('tipo_contrato_id') : null,
+        );
 
-        if (!$plantillaId) {
-            return response()->json(['success' => true, 'faltantes' => []]);
+        $agrupados = [];
+        foreach ($faltantes as $f) {
+            $agrupados[$f['fuente']][] = $f['label'];
         }
 
-        $plantilla = PlantillaContrato::find($plantillaId);
-        if (!$plantilla) {
-            return response()->json(['success' => true, 'faltantes' => []]);
-        }
+        return response()->json([
+            'success'   => true,
+            'faltantes' => $faltantes,
+            'agrupados' => $agrupados,
+        ]);
+    }
 
-        // Extraer todas las {{variables}} usadas en la plantilla
-        preg_match_all('/\{\{(\w+)\}\}/', $plantilla->contenido, $matches);
-        $usedVars = array_unique(array_map(fn($v) => '{{'.$v.'}}', $matches[1]));
+    /** Datos que exige todo contrato definitivo (indefinido): documentos y generales del colaborador. */
+    private const REQUERIDOS_DEFINITIVO = [
+        '{{dui}}', '{{isss}}', '{{afp}}',
+        '{{genero}}', '{{estado_civil}}', '{{edad}}', '{{nacionalidad}}', '{{profesion}}', '{{domicilio}}',
+    ];
 
-        // Resolver variables con un contrato ficticio (sin persistir)
-        $fakeContrato          = new ContratoEmpleado();
-        $fakeContrato->empleado_id = $empleadoId;
-        $vars = $this->buildVars($fakeContrato);
-
-        // Metadatos: qué label y dónde se completa cada variable
+    /**
+     * Datos faltantes del colaborador para elaborar el contrato:
+     * las variables que usa la plantilla y, si el contrato es definitivo, siempre
+     * DUI, ISSS, AFP y las generales.
+     */
+    private function faltantesContrato(int $empleadoId, ?int $plantillaId, ?int $tipoContratoId): array
+    {
         $meta = [
             '{{genero}}'          => ['label' => 'Género',                   'fuente' => 'Datos Personales'],
             '{{estado_civil}}'    => ['label' => 'Estado civil',              'fuente' => 'Datos Personales'],
@@ -61,37 +71,46 @@ class ContratoEmpleadoController extends RRHHBaseController
             '{{sucursal}}'        => ['label' => 'Sucursal',                  'fuente' => 'Datos de empleado'],
         ];
 
-        // Variables que el usuario llena en el formulario — no validar aquí
-        $formVars = ['{{funciones}}', '{{horario}}', '{{fecha_inicio}}', '{{fecha_fin}}',
-                     '{{fecha_inicio_letras}}', '{{fecha_fin_letras}}', '{{notas}}',
-                     '{{nombres}}', '{{apellidos}}', '{{tipo_contrato}}',
-                     '{{fecha_firma}}', '{{fecha_firma_letras}}', '{{anio}}', '{{ciudad_firma}}',
-                     '{{patrono}}', '{{nit_patrono}}', '{{nombre}}',
-                     '{{salario_letras}}', '{{departamento}}'];
+        $requeridas = [];
+        $plantilla  = $plantillaId ? PlantillaContrato::find($plantillaId) : null;
+        if ($plantilla) {
+            preg_match_all('/\{\{(\w+)\}\}/', (string) $plantilla->contenido, $m);
+            $requeridas = array_map(fn ($v) => '{{' . $v . '}}', $m[1]);
+            $tipoContratoId = $tipoContratoId ?: (int) $plantilla->tipo_contrato_id;
+        }
+        if ($tipoContratoId && $this->esTipoDefinitivo($tipoContratoId)) {
+            $requeridas = array_merge($requeridas, self::REQUERIDOS_DEFINITIVO);
+        }
+        $requeridas = array_values(array_unique(array_filter($requeridas, fn ($v) => isset($meta[$v]))));
+        if (empty($requeridas)) return [];
+
+        $fake = new ContratoEmpleado();
+        $fake->empleado_id = $empleadoId;
+        $vars = $this->buildVars($fake);
 
         $faltantes = [];
-        foreach ($usedVars as $var) {
-            if (in_array($var, $formVars) || !isset($meta[$var])) continue;
-            if (trim($vars[$var] ?? '') === '') {
-                $faltantes[] = [
-                    'variable' => $var,
-                    'label'    => $meta[$var]['label'],
-                    'fuente'   => $meta[$var]['fuente'],
-                ];
+        foreach ($requeridas as $var) {
+            if (trim((string) ($vars[$var] ?? '')) === '') {
+                $faltantes[] = ['variable' => $var, 'label' => $meta[$var]['label'], 'fuente' => $meta[$var]['fuente']];
             }
         }
+        return $faltantes;
+    }
 
-        // Agrupar por fuente para el frontend
-        $agrupados = [];
-        foreach ($faltantes as $f) {
-            $agrupados[$f['fuente']][] = $f['label'];
-        }
+    private function esTipoDefinitivo(int $tipoContratoId): bool
+    {
+        $tipo = DB::connection('rrhh')->table('tipos_contrato')->where('id', $tipoContratoId)->first();
+        return $tipo && !$tipo->es_periodo_prueba && $tipo->duracion_dias === null
+            && !str_starts_with((string) ($tipo->codigo ?? ''), 'TEMP');
+    }
 
-        return response()->json([
-            'success'   => true,
-            'faltantes' => $faltantes,
-            'agrupados' => $agrupados,
-        ]);
+    /** Mensaje de bloqueo si faltan datos del colaborador para el contrato, o null. */
+    private function bloqueoDatosContrato(int $empleadoId, ?int $plantillaId, int $tipoContratoId): ?string
+    {
+        $f = $this->faltantesContrato($empleadoId, $plantillaId, $tipoContratoId);
+        if (empty($f)) return null;
+        return 'Faltan datos del colaborador para el contrato: ' . implode(', ', array_column($f, 'label'))
+            . '. Complétalos en su expediente.';
     }
 
     /** GET /api/rrhh/empleados/{empleadoId}/contratos */
@@ -134,6 +153,10 @@ class ContratoEmpleadoController extends RRHHBaseController
 
             // El contrato definitivo solo después de aprobado el período de prueba (AP de contratación)
             if ($msg = $this->bloqueoContratoDefinitivo((int) $v['tipo_contrato_id'], $empleadoId)) {
+                return response()->json(['success' => false, 'message' => $msg], 422);
+            }
+            // Documentación completa: DUI, ISSS, AFP y generales (definitivo) + variables de la plantilla
+            if ($msg = $this->bloqueoDatosContrato($empleadoId, isset($v['plantilla_id']) ? (int) $v['plantilla_id'] : null, (int) $v['tipo_contrato_id'])) {
                 return response()->json(['success' => false, 'message' => $msg], 422);
             }
 
@@ -191,6 +214,10 @@ class ContratoEmpleadoController extends RRHHBaseController
 
             // El contrato definitivo solo después de aprobado el período de prueba (AP de contratación)
             if ($msg = $this->bloqueoContratoDefinitivo((int) $v['tipo_contrato_id'], (int) $ingreso->empleado_id)) {
+                return response()->json(['success' => false, 'message' => $msg], 422);
+            }
+            // Documentación completa: DUI, ISSS, AFP y generales (definitivo) + variables de la plantilla
+            if ($msg = $this->bloqueoDatosContrato((int) $ingreso->empleado_id, isset($v['plantilla_id']) ? (int) $v['plantilla_id'] : null, (int) $v['tipo_contrato_id'])) {
                 return response()->json(['success' => false, 'message' => $msg], 422);
             }
 
@@ -511,10 +538,7 @@ class ContratoEmpleadoController extends RRHHBaseController
      */
     private function bloqueoContratoDefinitivo(int $tipoContratoId, int $empleadoId): ?string
     {
-        $tipo = DB::connection('rrhh')->table('tipos_contrato')->where('id', $tipoContratoId)->first();
-        $esDefinitivo = $tipo && !$tipo->es_periodo_prueba && $tipo->duracion_dias === null
-            && !str_starts_with((string) ($tipo->codigo ?? ''), 'TEMP');
-        if (!$esDefinitivo) return null;
+        if (!$this->esTipoDefinitivo($tipoContratoId)) return null;
 
         $prueba = DB::connection('rrhh')->table('periodos_prueba')->where('empleado_id', $empleadoId)
             ->orderByDesc('fecha_inicio')->orderByDesc('id')->first(['estado']);

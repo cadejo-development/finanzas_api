@@ -310,6 +310,18 @@ class NuevoColaboradorController extends RRHHBaseController
                 if (empty($data['isss_numero'])) $errores['isss_numero'] = ['El número de ISSS es requerido.'];
                 if (empty($data['afp_entidad']))  $errores['afp_entidad'] = ['Selecciona la institución AFP.'];
                 if (empty($data['afp_numero']))   $errores['afp_numero']  = ['El número de cuenta AFP es requerido.'];
+                // Su contrato definitivo se genera de inmediato: generales completas
+                $generales = [
+                    'fecha_nacimiento' => 'La fecha de nacimiento es requerida.',
+                    'genero'           => 'Selecciona el género.',
+                    'estado_civil'     => 'Selecciona el estado civil.',
+                    'nacionalidad'     => 'La nacionalidad es requerida.',
+                    'profesion'        => 'La profesión u oficio es requerida.',
+                    'domicilio'        => 'El domicilio es requerido.',
+                ];
+                foreach ($generales as $campo => $msg) {
+                    if (empty(trim((string) ($data[$campo] ?? '')))) $errores[$campo] = [$msg];
+                }
             }
 
             if (!empty($errores)) {
