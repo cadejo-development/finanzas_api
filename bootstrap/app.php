@@ -26,6 +26,13 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        // Rutas API sin token → 401 JSON (evita redirect a route('login') que no existe)
+        $exceptions->render(function (\Illuminate\Auth\AuthenticationException $e, $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return response()->json(['message' => 'Unauthenticated.'], 401);
+            }
+        });
+
         // Garantizar headers CORS incluso en respuestas de error (500, 404, etc.)
         $exceptions->respond(function (Response $response) {
             $response->headers->set('Access-Control-Allow-Origin', '*');
