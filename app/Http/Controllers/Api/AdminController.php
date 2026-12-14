@@ -299,7 +299,10 @@ class AdminController extends Controller
             'updated_at'    => now(),
         ]);
 
-        $isDefaultPassword = in_array($data['password'], ['C@dejo2026', 'Cadejo2026']);
+        $isDefaultPassword = in_array($data['password'], array_filter([
+            env('DEFAULT_PASSWORD'),
+            env('DEFAULT_PASSWORD_LEGACY'),
+        ]));
 
         $userId = $this->db()->table('users')->insertGetId([
             'name'                  => $nombreCompleto,
@@ -352,7 +355,10 @@ class AdminController extends Controller
             $nombreCompleto = $empleado->email;
         }
 
-        $isDefaultPassword = in_array($data['password'], ['C@dejo2026', 'Cadejo2026']);
+        $isDefaultPassword = in_array($data['password'], array_filter([
+            env('DEFAULT_PASSWORD'),
+            env('DEFAULT_PASSWORD_LEGACY'),
+        ]));
 
         $userId = $this->db()->table('users')->insertGetId([
             'name'                  => $nombreCompleto,
