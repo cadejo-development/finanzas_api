@@ -291,6 +291,8 @@ class ExpedienteController extends RRHHBaseController
                 'idiomas'          => $idiomas,
                 'experiencia'      => $experiencia,
                 'cuentas_banco'    => $cuentasBanco,
+                'pago_cheque'      => \Illuminate\Support\Facades\DB::connection('rrhh')->table('empleado_pago_cheque')
+                    ->where('empleado_id', $empleadoId)->where('activo', true)->first(['motivo', 'marcado_por', 'marcado_en']),
             ],
         ]);
     }
@@ -1065,5 +1067,38 @@ class ExpedienteController extends RRHHBaseController
                 'salario_manual'=> true,
             ]);
         });
+    }
+
+    /**
+     * PUT /api/rrhh/admin/empleados/{empleadoId}/pago-cheque  {activo, motivo}
+     * Solo RRHH. Con cheque el colaborador sale del archivo del banco y no necesita cuenta.
+     */
+    public function pagoCheque(Request $request, int $empleadoId): JsonResponse
+    {
+        $data = $request->validate([
+            'activo' => 'required|boolean',
+            'motivo' => 'nullable|string|max:255',
+        ]);
+        $quien = $request->user()?->email;
+        $tabla = \Illuminate\Support\Facades\DB::connection('rrhh')->table('empleado_pago_cheque');
+
+        if ($data['activo']) {
+            $tabla->updateOrInsert(['empleado_id' => $empleadoId], [
+                'activo' => true, 'motivo' => $data['motivo'] ?? null,
+                'marcado_por' => $quien, 'marcado_en' => now(),
+                'desmarcado_por' => null, 'desmarcado_en' => null,
+                'updated_at' => now(), 'created_at' => now(),
+            ]);
+        } else {
+            if (!ExpedienteCuentaBanco::where('empleado_id', $empleadoId)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Para quitar el pago con cheque primero registra la cuenta bancaria.'], 422);
+            }
+            $tabla->where('empleado_id', $empleadoId)->update([
+                'activo' => false, 'desmarcado_por' => $quien, 'desmarcado_en' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        return response()->json(['success' => true, 'data' => \Illuminate\Support\Facades\DB::connection('rrhh')->table('empleado_pago_cheque')
+            ->where('empleado_id', $empleadoId)->where('activo', true)->first(['motivo', 'marcado_por', 'marcado_en'])]);
     }
 }

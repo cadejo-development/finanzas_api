@@ -262,6 +262,7 @@ class NuevoColaboradorController extends RRHHBaseController
                 'banco'                 => 'nullable|string|max:100',
                 'tipo_cuenta'           => 'nullable|in:ahorros,corriente',
                 'numero_cuenta'         => 'nullable|string|max:60',
+                'pago_cheque'           => 'boolean',
                 // Acceso
                 'crear_cuenta'          => 'boolean',
                 // Período de prueba (solo para indefinidos)
@@ -305,6 +306,12 @@ class NuevoColaboradorController extends RRHHBaseController
             $tcValidacion = !empty($data['tipo_contrato_id'])
                 ? DB::connection('rrhh')->table('tipos_contrato')->where('id', $data['tipo_contrato_id'])->first()
                 : null;
+            // Cuenta bancaria obligatoria salvo que RRHH marque pago con cheque
+            if (!($data['pago_cheque'] ?? false)) {
+                if (empty($data['banco']))                $errores['banco'] = ['Selecciona el banco (o marca pago con cheque).'];
+                if (empty(trim((string) ($data['numero_cuenta'] ?? '')))) $errores['numero_cuenta'] = ['El número de cuenta es requerido (o marca pago con cheque).'];
+            }
+
             $esIndefSalarios = $tcValidacion
                 && str_starts_with($tcValidacion->codigo, 'INDEF')
                 && !str_ends_with($tcValidacion->codigo, '-SP')
@@ -465,7 +472,13 @@ class NuevoColaboradorController extends RRHHBaseController
                 }
             }
 
-            // ── 5b. Cuenta bancaria (la ingresa RRHH en la contratación) ──
+            // ── 5b. Cuenta bancaria (la ingresa RRHH en la contratación) o pago con cheque ──
+            if ($data['pago_cheque'] ?? false) {
+                DB::connection('rrhh')->table('empleado_pago_cheque')->updateOrInsert(['empleado_id' => $empleadoId], [
+                    'activo' => true, 'motivo' => 'Marcado al contratar', 'marcado_por' => $audUsuario, 'marcado_en' => now(),
+                    'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
             if (!empty($data['numero_cuenta'])) {
                 \App\Models\RRHH\ExpedienteCuentaBanco::create([
                     'empleado_id'   => $empleadoId,
