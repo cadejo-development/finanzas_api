@@ -598,6 +598,34 @@ class NuevoColaboradorController extends RRHHBaseController
 
             }); // fin pgsql transaction
 
+            // Contrato de servicios profesionales (período de prueba) de una vez para unidades
+            // administrativas; en sucursales lo elabora la jefatura de la sucursal.
+            $contratoPS = null;
+            if ($tienePeriodoPrueba && !$this->esEmpleadoDeRestaurante((int) $empleadoId)) {
+                try {
+                    $tipoPS = DB::connection('rrhh')->table('tipos_contrato')->where('es_periodo_prueba', true)->where('activo', true)->first();
+                    $ing    = DB::connection('rrhh')->table('ingresos_personal')->where('empleado_id', $empleadoId)->orderByDesc('id')->first();
+                    if ($tipoPS && $ing) {
+                        $plant = DB::connection('rrhh')->table('plantillas_contrato')->where('tipo_contrato_id', $tipoPS->id)->where('activo', true)->orderBy('id')->first();
+                        $finPrueba = DB::connection('rrhh')->table('periodos_prueba')->where('empleado_id', $empleadoId)->orderByDesc('id')->value('fecha_fin_estimada');
+                        $contratoPS = \App\Models\RRHH\ContratoEmpleado::create([
+                            'empleado_id'      => $empleadoId,
+                            'empleado_nombre'  => $nombre,
+                            'ingreso_id'       => $ing->id,
+                            'tipo_contrato_id' => $tipoPS->id,
+                            'plantilla_id'     => $plant?->id,
+                            'fecha_inicio'     => $data['fecha_ingreso'],
+                            'fecha_fin'        => $finPrueba,
+                            'estado'           => 'activo',
+                            'generado_por_id'  => $request->user()?->id,
+                            'aud_usuario'      => $audUsuario,
+                        ])->id;
+                    }
+                } catch (\Throwable $e) {
+                    \Log::warning('NuevoColaborador: contrato PS no generado', ['empleado_id' => $empleadoId, 'error' => $e->getMessage()]);
+                }
+            }
+
             // Acceso al portal y bienvenida:
             //  - con período de prueba o temporal: cuando RRHH confirme que se presentó;
             //  - directo a planilla: el día de ingreso.
@@ -615,6 +643,7 @@ class NuevoColaboradorController extends RRHHBaseController
                 'empleado_id'   => $empleadoId,
                 'cuenta_creada' => $cuentaCreada,
                 'acceso'        => $acceso,
+                'contrato_ps_id' => $contratoPS,
             ], 201);
         });
     }

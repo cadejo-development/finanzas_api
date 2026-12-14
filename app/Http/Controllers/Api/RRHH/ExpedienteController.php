@@ -688,7 +688,7 @@ class ExpedienteController extends RRHHBaseController
 
             $data = $request->validate([
                 'key'         => 'required|string',
-                'tipo'        => 'required|in:foto_perfil,contrato,atestado,certificado,evaluacion,documento_identidad,otro',
+                'tipo'        => 'required|in:foto_perfil,contrato,atestado,certificado,evaluacion,documento_identidad,antecedentes_policiales,antecedentes_penales,contrato_banco,otro',
                 'nombre'      => 'nullable|string|max:200',
                 'descripcion' => 'nullable|string|max:255',
                 'mime_type'   => 'nullable|string|max:100',
@@ -718,6 +718,15 @@ class ExpedienteController extends RRHHBaseController
                 'tamano_kb'     => $data['tamano_kb'] ?? null,
                 'subido_por_id' => $request->user()?->id,
             ]);
+
+            // Antecedentes cargados → marcar en certificaciones con la fecha de carga
+            $campoCert = ['antecedentes_policiales' => 'solvencia_policial', 'antecedentes_penales' => 'antecedentes_penales'][$tipo] ?? null;
+            if ($campoCert) {
+                \App\Models\RRHH\ExpedienteCertificaciones::updateOrCreate(
+                    ['empleado_id' => $empleadoId],
+                    [$campoCert => true, 'fecha_' . $campoCert => now()->toDateString(), 'aud_usuario' => $request->user()?->email]
+                );
+            }
 
             return response()->json([
                 'success' => true,

@@ -41,6 +41,13 @@ class ContratoEmpleadoController extends RRHHBaseController
         ]);
     }
 
+    /** Documentos de respaldo que exige el contrato definitivo (archivos del expediente). */
+    public const DOCUMENTOS_DEFINITIVO = [
+        'antecedentes_policiales' => 'Antecedentes policiales (solvencia)',
+        'antecedentes_penales'    => 'Antecedentes penales',
+        'contrato_banco'          => 'Copia del contrato de la cuenta bancaria',
+    ];
+
     /** Datos que exige todo contrato definitivo (indefinido): documentos y generales del colaborador. */
     private const REQUERIDOS_DEFINITIVO = [
         '{{dui}}', '{{isss}}', '{{afp}}',
@@ -74,6 +81,12 @@ class ContratoEmpleadoController extends RRHHBaseController
 
         $requeridas = [];
         $plantilla  = $plantillaId ? PlantillaContrato::find($plantillaId) : null;
+        $tipoContratoId = $tipoContratoId ?: (int) ($plantilla?->tipo_contrato_id);
+
+        // Período de prueba por servicios profesionales: no exige la información completa
+        if ($tipoContratoId && DB::connection('rrhh')->table('tipos_contrato')->where('id', $tipoContratoId)->value('es_periodo_prueba')) {
+            return [];
+        }
         if ($plantilla) {
             preg_match_all('/\{\{(\w+)\}\}/', (string) $plantilla->contenido, $m);
             $requeridas = array_map(fn ($v) => '{{' . $v . '}}', $m[1]);
@@ -99,7 +112,34 @@ class ContratoEmpleadoController extends RRHHBaseController
                 $faltantes[] = ['variable' => $var, 'label' => $meta[$var]['label'], 'fuente' => $meta[$var]['fuente']];
             }
         }
+
+        // Definitivo: documentos de respaldo cargados en el expediente
+        if ($tipoContratoId && $this->esTipoDefinitivo($tipoContratoId)) {
+            $cargados = DB::connection('rrhh')->table('expediente_archivos')
+                ->where('empleado_id', $empleadoId)->whereIn('tipo', array_keys(self::DOCUMENTOS_DEFINITIVO))
+                ->pluck('tipo')->unique()->all();
+            foreach (self::DOCUMENTOS_DEFINITIVO as $tipo => $label) {
+                if (!in_array($tipo, $cargados, true)) {
+                    $faltantes[] = ['variable' => $tipo, 'label' => $label, 'fuente' => 'Documentos para contrato definitivo'];
+                }
+            }
+        }
         return $faltantes;
+    }
+
+    private function esPersonalRrhh(): bool
+    {
+        return $this->esAdminRrhh() || $this->esAnalistaRrhh()
+            || $this->getEffectiveUser()->hasRole('tecnico_planillas', self::RRHH_SYSTEM_ID);
+    }
+
+    /** Las jefaturas de sucursal (lejos de casa matriz) elaboran el contrato de servicios profesionales de su personal. */
+    private function puedeContratoSucursal(int $empleadoId, int $tipoContratoId): bool
+    {
+        return $tipoContratoId
+            && DB::connection('rrhh')->table('tipos_contrato')->where('id', $tipoContratoId)->value('es_periodo_prueba')
+            && $this->esEmpleadoDeRestaurante($empleadoId)
+            && in_array($empleadoId, array_map('intval', $this->getSubordinadosIds()), true);
     }
 
     private function esTipoDefinitivo(int $tipoContratoId): bool
@@ -114,7 +154,7 @@ class ContratoEmpleadoController extends RRHHBaseController
     {
         $f = $this->faltantesContrato($empleadoId, $plantillaId, $tipoContratoId);
         if (empty($f)) return null;
-        return 'Faltan datos del colaborador para el contrato: ' . implode(', ', array_column($f, 'label'))
+        return 'Faltan datos o documentos del colaborador para el contrato: ' . implode(', ', array_column($f, 'label'))
             . '. Complétalos en su expediente.';
     }
 
@@ -133,7 +173,7 @@ class ContratoEmpleadoController extends RRHHBaseController
     public function storeParaEmpleado(Request $request, int $empleadoId): JsonResponse
     {
         return $this->captureAndRespond($request, function () use ($request, $empleadoId) {
-            if (!$this->esAdminRrhh() && !$this->esAnalistaRrhh()) {
+            if (!$this->esPersonalRrhh()) {
                 return response()->json(['success' => false, 'message' => 'Solo el departamento de RRHH puede elaborar contratos.'], 403);
             }
 
@@ -201,11 +241,11 @@ class ContratoEmpleadoController extends RRHHBaseController
     public function store(Request $request, int $ingresoId): JsonResponse
     {
         return $this->captureAndRespond($request, function () use ($request, $ingresoId) {
-            if (!$this->esAdminRrhh() && !$this->esAnalistaRrhh()) {
-                return response()->json(['success' => false, 'message' => 'Solo el departamento de RRHH puede elaborar contratos.'], 403);
-            }
-
             $ingreso = IngresoPersonal::findOrFail($ingresoId);
+            $tipoSol = (int) $request->input('tipo_contrato_id');
+            if (!$this->esPersonalRrhh() && !$this->puedeContratoSucursal((int) $ingreso->empleado_id, $tipoSol)) {
+                return response()->json(['success' => false, 'message' => 'Solo RRHH elabora contratos; las jefaturas de sucursal solo el de servicios profesionales de su personal.'], 403);
+            }
 
             $v = $request->validate([
                 'tipo_contrato_id' => 'required|integer|exists:rrhh.tipos_contrato,id',

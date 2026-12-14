@@ -63,6 +63,7 @@ class IngresoPersonalController extends RRHHBaseController
         })->values()->map(function ($ing) use ($conContrato, $conDefinitivo) {
             $ing->tiene_contrato   = in_array((int) $ing->empleado_id, $conContrato, true);
             $ing->tiene_definitivo = in_array((int) $ing->empleado_id, $conDefinitivo, true);
+            $ing->es_restaurante   = $ing->empleado_id ? $this->esEmpleadoDeRestaurante((int) $ing->empleado_id) : false;
             return $ing;
         });
 
@@ -250,6 +251,8 @@ class IngresoPersonalController extends RRHHBaseController
                     }
                     // Sin acceso al portal: cancelar el programado, desactivar usuario y cerrar sesiones
                     app(\App\Services\RRHH\AccesoUsuarioService::class)->cancelarAlta((int) $ingreso->empleado_id);
+                    ContratoEmpleado::where('ingreso_id', $ingreso->id)->whereIn('estado', ['borrador', 'activo'])
+                        ->update(['estado' => 'cancelado', 'aud_usuario' => Auth::user()->email . ':no_show']);
                     app(\App\Services\RRHH\AccesoUsuarioService::class)->desactivarPorBaja((int) $ingreso->empleado_id, Auth::user()->email . ':no_show');
                     $empNoShow?->update([
                         'activo'      => false,
@@ -480,6 +483,10 @@ class IngresoPersonalController extends RRHHBaseController
         try {
             $tipo = TipoContrato::where('es_periodo_prueba', true)->where('activo', true)->first();
             if (!$tipo) return null;
+
+            // Ya generado (p. ej. por RRHH al registrarlo en Selección y Contratación)
+            if (ContratoEmpleado::where('empleado_id', $ingreso->empleado_id)->where('tipo_contrato_id', $tipo->id)
+                ->where('estado', '!=', 'cancelado')->exists()) return null;
 
             $plantilla = PlantillaContrato::where('tipo_contrato_id', $tipo->id)
                 ->where('activo', true)
