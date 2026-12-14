@@ -6,6 +6,7 @@ use App\Console\Commands\AlertasPeriodoPrueba;
 use App\Console\Commands\AlertasVacacionesVencimiento;
 use App\Console\Commands\CerrarAuditoriasVencidas;
 use App\Console\Commands\AplicarTrasladosPendientes;
+use App\Console\Commands\AplicarCambiosSalariales;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -48,6 +49,12 @@ Schedule::command(CerrarAuditoriasVencidas::class)
 // Aplica traslados aprobados cuya fecha_efectiva ya llegó (futuros que se convirtieron en hoy/pasado).
 Schedule::command(AplicarTrasladosPendientes::class)
     ->dailyAt('06:30')
+    ->withoutOverlapping()
+    ->onOneServer();
+
+// Aplica al salario las nivelaciones/aumentos aprobados por Finanzas cuya fecha efectiva ya llegó.
+Schedule::command(AplicarCambiosSalariales::class)
+    ->dailyAt('06:20')
     ->withoutOverlapping()
     ->onOneServer();
 

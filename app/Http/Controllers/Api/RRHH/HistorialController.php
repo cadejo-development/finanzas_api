@@ -235,7 +235,8 @@ class HistorialController extends RRHHBaseController
 
         // ── Cambios salariales ────────────────────────────────────────────────
         if (!$tipo || $tipo === 'cambio_salarial') {
-            $q = CambioSalarial::with('tipoAumento')->whereIn('empleado_id', $scope);
+            // Solo cambios aplicados: las solicitudes en trámite o rechazadas no son constancia
+            $q = CambioSalarial::with('tipoAumento')->whereIn('empleado_id', $scope)->whereNotNull('aplicado_en');
             if ($estado) $q->where('estado', $estado);
             if ($desde)  $q->whereDate('fecha_efectiva', '>=', $desde);
             if ($hasta)  $q->whereDate('fecha_efectiva', '<=', $hasta);
