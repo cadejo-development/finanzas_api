@@ -12,7 +12,7 @@ class BrewLoteIngrediente extends Model
     protected $fillable = [
         'brew_lote_id', 'tipo', 'nombre',
         'cantidad_objetivo', 'unidad', 'detalle',
-        'estado', 'notas', 'cantidad_real',
+        'estado', 'notas', 'cantidad_real', 'precio_unitario',
     ];
 
     public function lote() { return $this->belongsTo(BrewLote::class, 'brew_lote_id'); }
