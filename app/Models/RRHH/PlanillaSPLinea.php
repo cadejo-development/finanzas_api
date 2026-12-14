@@ -16,7 +16,7 @@ class PlanillaSPLinea extends Model
         'hrs_ext_diurnas', 'hrs_nocturnas', 'hrs_feriadas',
         'monto_hrs_ext', 'monto_hrs_noc', 'monto_hrs_fer',
         'total_ingresos',
-        'retencion_isr', 'liquido', 'notas',
+        'retencion_isr', 'liquido', 'notas', 'horas_brilo',
     ];
 
     protected $casts = [

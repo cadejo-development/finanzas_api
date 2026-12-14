@@ -2647,6 +2647,64 @@ class PlanillasController extends RRHHBaseController
     }
 
     /**
+     * POST /rrhh/planillas/{id}/horas-brilo — aplica las horas extras y nocturnas del reporte de BRILO
+     * (Excel de planilla de BRILO o plantilla Código/Horas extras/Horas nocturnas) como horas manuales.
+     * Los días laborados siguen siendo los del portal. El recálculo conserva estas horas.
+     */
+    public function horasBrilo(Request $request, int $id): JsonResponse
+    {
+        $request->validate(['archivo' => 'required|file|max:10240']);
+        $planilla = Planilla::findOrFail($id);
+        if (in_array($planilla->estado, ['cerrada', 'pagada'])) {
+            return response()->json(['message' => 'La planilla está cerrada.'], 422);
+        }
+        [$brilo, $error] = \App\Services\RRHH\HorasBriloParser::leer($request->file('archivo'));
+        if ($error) return response()->json(['message' => $error], 422);
+
+        $lineas  = PlanillaLinea::where('planilla_id', $id)->get();
+        $codigos = DB::connection('pgsql')->table('empleados')->whereIn('id', $lineas->pluck('empleado_id'))->pluck('codigo', 'id');
+
+        $aplicadas = 0; $cambiaron = []; $vistos = [];
+        DB::connection('rrhh')->transaction(function () use ($lineas, $codigos, $brilo, &$aplicadas, &$cambiaron, &$vistos) {
+            foreach ($lineas as $linea) {
+                $cod = ltrim((string) ($codigos[$linea->empleado_id] ?? ''), '0');
+                if ($cod === '' || !isset($brilo[$cod])) continue;
+                $vistos[$cod] = true;
+                $ext = $brilo[$cod]['ext']; $noct = $brilo[$cod]['noct'];
+                if (abs((float) $linea->horas_extras - $ext) > 0.001 || abs((float) $linea->horas_nocturnas - $noct) > 0.001) {
+                    $cambiaron[] = ['codigo' => $cod, 'extras_portal' => (float) $linea->horas_extras, 'extras_brilo' => $ext,
+                                    'nocturnas_portal' => (float) $linea->horas_nocturnas, 'nocturnas_brilo' => $noct];
+                }
+                $salBase = (float) $linea->salario_base;
+                $linea->horas_extras_override    = $ext;
+                $linea->horas_extras             = $ext;
+                $linea->monto_horas_extras       = $this->svc->montoHorasExtras($salBase, $ext);
+                $linea->horas_nocturnas_override = $noct;
+                $linea->horas_nocturnas          = $noct;
+                $linea->monto_nocturnidades      = $this->svc->montoNocturnidades($salBase, $noct);
+                $linea->salario_neto = $this->svc->recalcularNetoLinea($linea);
+                $linea->save();
+                $aplicadas++;
+            }
+        });
+        $this->svc->recalcularTotalesPlanilla($planilla);
+
+        $portal = $lineas->map(fn ($l) => ltrim((string) ($codigos[$l->empleado_id] ?? ''), '0'))->filter()->all();
+        $soloBrilo  = array_values(array_diff(array_keys($brilo), $portal));
+        $soloPortal = array_values(array_diff($portal, array_keys($vistos)));
+        sort($soloBrilo); sort($soloPortal);
+
+        return response()->json([
+            'success'     => true,
+            'message'     => "Horas de BRILO aplicadas a $aplicadas empleado(s); " . count($cambiaron) . ' con horas distintas a las de horarios.',
+            'aplicadas'   => $aplicadas,
+            'cambiaron'   => $cambiaron,
+            'solo_brilo'  => $soloBrilo,
+            'solo_portal' => $soloPortal,
+        ]);
+    }
+
+    /**
      * Actualiza manualmente las horas extras y/o nocturnidades de una línea de planilla.
      * Guarda el valor en horas_extras_override / horas_nocturnas_override (null = volver a automático).
      */

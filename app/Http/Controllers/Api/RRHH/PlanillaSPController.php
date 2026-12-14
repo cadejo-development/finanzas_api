@@ -532,6 +532,71 @@ class PlanillaSPController extends RRHHBaseController
         });
     }
 
+    /**
+     * POST /rrhh/planillas-sp/{id}/horas-brilo — horas extras y nocturnas desde el reporte de BRILO.
+     * Los días siguen siendo los del portal; la línea queda marcada y el recálculo conserva estas horas.
+     */
+    public function horasBrilo(Request $request, int $id): JsonResponse
+    {
+        $request->validate(['archivo' => 'required|file|max:10240']);
+        $planilla = PlanillaSP::findOrFail($id);
+        if ($planilla->estado !== 'borrador') {
+            return response()->json(['success' => false, 'message' => 'Solo se puede en planillas SP en borrador.'], 422);
+        }
+        [$brilo, $error] = \App\Services\RRHH\HorasBriloParser::leer($request->file('archivo'));
+        if ($error) return response()->json(['success' => false, 'message' => $error], 422);
+
+        $lineas  = PlanillaSPLinea::where('planilla_sp_id', $id)->whereNotNull('empleado_id')->get();
+        $codigos = DB::connection('pgsql')->table('empleados')->whereIn('id', $lineas->pluck('empleado_id'))->pluck('codigo', 'id');
+
+        $aplicadas = 0; $cambiaron = []; $vistos = [];
+        DB::connection('rrhh')->transaction(function () use ($lineas, $codigos, $brilo, &$aplicadas, &$cambiaron, &$vistos) {
+            foreach ($lineas as $l) {
+                $cod = ltrim((string) ($codigos[$l->empleado_id] ?? ''), '0');
+                if ($cod === '' || !isset($brilo[$cod])) continue;
+                $vistos[$cod] = true;
+                $ext = $brilo[$cod]['ext']; $noct = $brilo[$cod]['noct'];
+                if (abs((float) $l->hrs_ext_diurnas - $ext) > 0.001 || abs((float) $l->hrs_nocturnas - $noct) > 0.001) {
+                    $cambiaron[] = ['codigo' => $cod, 'extras_portal' => (float) $l->hrs_ext_diurnas, 'extras_brilo' => $ext,
+                                    'nocturnas_portal' => (float) $l->hrs_nocturnas, 'nocturnas_brilo' => $noct];
+                }
+                $this->aplicarHorasLineaSP($l, $ext, $noct);
+                $aplicadas++;
+            }
+        });
+        $this->recalcularTotales($planilla);
+
+        $portal = $lineas->map(fn ($l) => ltrim((string) ($codigos[$l->empleado_id] ?? ''), '0'))->filter()->all();
+        $soloBrilo  = array_values(array_diff(array_keys($brilo), $portal));
+        $soloPortal = array_values(array_diff($portal, array_keys($vistos)));
+        sort($soloBrilo); sort($soloPortal);
+
+        return response()->json([
+            'success'     => true,
+            'message'     => "Horas de BRILO aplicadas a $aplicadas prestador(es); " . count($cambiaron) . ' con horas distintas a las de horarios.',
+            'aplicadas'   => $aplicadas,
+            'cambiaron'   => $cambiaron,
+            'solo_brilo'  => $soloBrilo,
+            'solo_portal' => $soloPortal,
+        ]);
+    }
+
+    /** Pone horas extras/nocturnas en una línea SP conservando su honorario (días) y las feriadas. */
+    private function aplicarHorasLineaSP(PlanillaSPLinea $l, float $ext, float $noct): void
+    {
+        $tarifaHora = (float) $l->salario_base > 0 ? (float) $l->salario_base / 30.0 / 8.0 : 0;
+        $montoExt = round($tarifaHora * self::FACTOR_EXT_DIURNA * $ext, 2);
+        $montoNoc = round($tarifaHora * self::FACTOR_NOCTURNAS * $noct, 2);
+        $total    = round((float) $l->monto_honorario + $montoExt + $montoNoc + (float) $l->monto_hrs_fer, 2);
+        $ret      = round($total * self::RETENCION_ISR_PCT, 2);
+        $l->update([
+            'hrs_ext_diurnas' => $ext, 'hrs_nocturnas' => $noct,
+            'monto_hrs_ext' => $montoExt, 'monto_hrs_noc' => $montoNoc,
+            'total_ingresos' => $total, 'retencion_isr' => $ret, 'liquido' => round($total - $ret, 2),
+            'horas_brilo' => true,
+        ]);
+    }
+
     // ─── Recalcular SP (honorarios + nuevo ingreso + totales) ────────────────
 
     /**
@@ -568,6 +633,10 @@ class PlanillaSPController extends RRHHBaseController
 
             DB::connection('rrhh')->beginTransaction();
             try {
+                // Horas tomadas del reporte de BRILO: se conservan tras el recálculo
+                $horasBrilo = PlanillaSPLinea::where('planilla_sp_id', $id)->whereNotNull('empleado_id')->where('horas_brilo', true)
+                    ->get(['empleado_id', 'hrs_ext_diurnas', 'hrs_nocturnas'])->keyBy('empleado_id');
+
                 // ── 1. Borrar todas las líneas autogeneradas ──────────────────
                 PlanillaSPLinea::where('planilla_sp_id', $id)
                     ->whereNotNull('empleado_id')
@@ -819,6 +888,12 @@ class PlanillaSPController extends RRHHBaseController
                         ]);
                         $agregadosIngreso++;
                     }
+                }
+
+                // Reaplicar horas de BRILO a quienes las tenían
+                if ($horasBrilo->isNotEmpty()) {
+                    PlanillaSPLinea::where('planilla_sp_id', $id)->whereIn('empleado_id', $horasBrilo->keys())->get()
+                        ->each(fn ($l) => $this->aplicarHorasLineaSP($l, (float) $horasBrilo[$l->empleado_id]->hrs_ext_diurnas, (float) $horasBrilo[$l->empleado_id]->hrs_nocturnas));
                 }
 
                 // ── 4. Recalcular totales ─────────────────────────────────────

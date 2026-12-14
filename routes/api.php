@@ -880,6 +880,7 @@ Route::prefix('rrhh/planillas')->middleware(['auth:sanctum', 'role:rrhh_admin'])
     Route::delete('{id}/empleados/{empleadoId}',               [PlanillasController::class, 'removeEmpleado']);
     Route::patch('{id}/empleados/{empleadoId}/restaurar',      [PlanillasController::class, 'restaurarEmpleado']);
     Route::patch('{id}/empleados/{empleadoId}/horas',          [PlanillasController::class, 'updateHorasOverride']);
+    Route::post('{id}/horas-brilo',                            [PlanillasController::class, 'horasBrilo']);
     Route::get('{id}/exportar',                     [PlanillasController::class, 'exportar']);
     Route::get('{id}/bancos',                       [PlanillasController::class, 'bancos']);
     Route::get('{id}/boleta/{empleadoId}',          [PlanillasController::class, 'boletaPdf']);
@@ -931,6 +932,7 @@ Route::prefix('rrhh/planillas-sp')->middleware(['auth:sanctum', 'role:rrhh_admin
     Route::put('{id}/cerrar',                       [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'cerrar']);
     Route::get('{id}/exportar',                     [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'exportar']);
     Route::post('{id}/recalcular',                  [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'recalcular']);
+    Route::post('{id}/horas-brilo',                 [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'horasBrilo']);
     Route::post('{id}/cargar-nuevo-ingreso',        [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'cargarNuevoIngreso']);
     Route::post('{id}/cargar-honorarios',           [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'cargarHonorarios']);
     Route::post('{id}/lineas',                      [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'storeLinea']);
