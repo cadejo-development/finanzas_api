@@ -76,6 +76,9 @@ td { vertical-align: top; }
     <tr class="menos"><td>(−) ISSS, AFP y renta sobre la vacación proporcional</td><td class="r">{{ $fmt($liq['descuentos_vacacion']) }}</td></tr>
     @endif
     <tr><td>Aguinaldo proporcional</td><td class="r">{{ $fmt($liq['aguinaldo']) }}</td></tr>
+    @if($liq['propinas'] > 0)
+    <tr><td>Propinas pendientes</td><td class="r">{{ $fmt($liq['propinas']) }}</td></tr>
+    @endif
     @if($liq['otros'] > 0)
     <tr><td>Otros</td><td class="r">{{ $fmt($liq['otros']) }}</td></tr>
     @endif
@@ -92,7 +95,7 @@ td { vertical-align: top; }
     en concepto de liquidación de prestaciones laborales derivadas de la terminación de mi relación laboral
     por {{ $esRenuncia ? 'renuncia voluntaria' : 'despido' }} con fecha {{ $fecha($d->fecha_efectiva) }}. Con dicho pago me doy por
     completamente pagado(a), junto con el salario depositado en mi cuenta, y otorgo a la sociedad el más amplio y total finiquito,
-    declarando que no tengo reclamo alguno pendiente por salarios, horas extras, vacaciones, aguinaldo, indemnización ni ningún otro concepto.
+    declarando que no tengo reclamo alguno pendiente por salarios, propinas, horas extras, vacaciones, aguinaldo, indemnización ni ningún otro concepto.
   </div>
 
   <table class="cheque"><tr>

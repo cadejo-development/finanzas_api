@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\DB;
  *    desde el último aniversario.
  *  - Aguinaldo proporcional (Art. 196-202 CT): 15, 19 o 21 días según antigüedad, proporcional
  *    al tiempo desde el 12 de diciembre anterior.
+ *  - Propinas pendientes: las de las quincenas de venta en que laboró y que se pagan después
+ *    de su retiro (la venta de la quincena N se paga en la N+1). Van en el cheque del finiquito.
  */
 class LiquidacionService
 {
@@ -86,8 +88,11 @@ class LiquidacionService
             $regla = 'Abandono en periodo de prueba (honorarios): no hay liquidación ni aportaciones. Los días trabajados se pagan en la planilla de honorarios con retención del 10%.';
         }
 
+        $prop = $this->propinasPendientes($empleadoId, $fin);
+
         return [
             'es_honorarios'        => $esHonorarios,
+            'propinas'             => $prop['total'],
             'aplica_indemnizacion' => $aplica,
             'indemnizacion'        => $indem,
             'vacacion'             => $vacacion,
@@ -109,7 +114,49 @@ class LiquidacionService
                 // Aguinaldo exento de renta hasta $1,500; el excedente paga renta (no ISSS ni AFP)
                 'aguinaldo_tope_exento' => 1500.00,
                 'aguinaldo_excedente_renta' => round(max(0, $aguinaldo - 1500), 2),
+                'propinas_quincenas'        => $prop['quincenas'],
+                'propinas_por_calcular'     => $prop['por_calcular'],
             ],
+        ];
+    }
+
+    /** Fin de la quincena siguiente a (anio, mes, q): día en que se paga la propina de esa venta. */
+    private function finPago(int $anio, int $mes, int $q): Carbon
+    {
+        return $q === 1
+            ? Carbon::create($anio, $mes, 1)->endOfMonth()->startOfDay()
+            : Carbon::create($anio, $mes, 1)->addMonthNoOverflow()->day(15)->startOfDay();
+    }
+
+    /**
+     * Propinas calculadas a su nombre cuyo pago (quincena siguiente a la venta) cae después del retiro.
+     * Si la quincena de venta del retiro aún no está calculada, la indica en por_calcular.
+     */
+    public function propinasPendientes(int $empleadoId, Carbon $fin): array
+    {
+        $filas = DB::connection('rrhh')->table('propina_detalles as d')
+            ->join('propina_periodos as p', 'p.id', '=', 'd.periodo_id')
+            ->where('d.empleado_id', $empleadoId)->where('d.incluido', true)
+            ->groupBy('p.anio', 'p.mes', 'p.quincena')
+            ->selectRaw('p.anio, p.mes, p.quincena, SUM(COALESCE(d.total_propina,0)) AS total')
+            ->get();
+
+        $quincenas = []; $total = 0.0;
+        foreach ($filas as $r) {
+            if ($this->finPago((int) $r->anio, (int) $r->mes, (int) $r->quincena)->lessThanOrEqualTo($fin)) continue; // ya cobrada
+            if ((float) $r->total <= 0) continue;
+            $quincenas[] = ['anio' => (int) $r->anio, 'mes' => (int) $r->mes, 'quincena' => (int) $r->quincena, 'monto' => round((float) $r->total, 2)];
+            $total += (float) $r->total;
+        }
+
+        $qSalida = $fin->day <= 15 ? 1 : 2;
+        $calculada = DB::connection('rrhh')->table('propina_periodos')
+            ->where('anio', $fin->year)->where('mes', $fin->month)->where('quincena', $qSalida)->exists();
+
+        return [
+            'total'        => round($total, 2),
+            'quincenas'    => $quincenas,
+            'por_calcular' => $calculada ? null : ['anio' => $fin->year, 'mes' => $fin->month, 'quincena' => $qSalida],
         ];
     }
 }

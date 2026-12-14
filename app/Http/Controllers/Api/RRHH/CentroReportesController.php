@@ -197,13 +197,28 @@ class CentroReportesController extends Controller
                 ->join('planillas_sp as p', 'p.id', '=', 'l.planilla_sp_id')
                 ->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $q)
                 ->groupBy('l.empleado_id')->selectRaw('l.empleado_id, SUM(l.liquido) AS liquido')->pluck('liquido', 'empleado_id'),
+            // La propina que se paga en esta quincena es la de las ventas de la quincena anterior
             'propinas' => DB::connection('rrhh')->table('propina_detalles as d')
                 ->join('propina_periodos as p', 'p.id', '=', 'd.periodo_id')
-                ->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $q)->where('d.incluido', true)
+                ->where('p.anio', $q === 1 ? ($mes === 1 ? $anio - 1 : $anio) : $anio)
+                ->where('p.mes', $q === 1 ? ($mes === 1 ? 12 : $mes - 1) : $mes)
+                ->where('p.quincena', $q === 1 ? 2 : 1)->where('d.incluido', true)
                 ->groupBy('d.empleado_id')->selectRaw('d.empleado_id, SUM(COALESCE(d.total_propina,0)) AS liquido')->pluck('liquido', 'empleado_id'),
         };
 
         $ids = $planilla->keys()->all();
+
+        // Propinas de quien ya se retiró antes del día de pago: van en el cheque de su liquidación
+        $enLiquidacion = collect();
+        if ($tipo === 'propinas' && $ids) {
+            $diaPago = $q === 1 ? Carbon::create($anio, $mes, 15) : Carbon::create($anio, $mes, 1)->endOfMonth()->startOfDay();
+            $ingresos = DB::connection('pgsql')->table('empleados')->whereIn('id', $ids)->pluck('fecha_ingreso', 'id');
+            $enLiquidacion = DB::connection('rrhh')->table('desvinculaciones')->whereIn('empleado_id', $ids)
+                ->where(fn ($w) => $w->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']))
+                ->groupBy('empleado_id')->selectRaw('empleado_id, MAX(fecha_efectiva) AS salida')->pluck('salida', 'empleado_id')
+                ->filter(fn ($salida, $id) => Carbon::parse($salida)->lessThan($diaPago)
+                    && !(!empty($ingresos[$id]) && Carbon::parse($ingresos[$id])->greaterThan(Carbon::parse($salida))));
+        }
         $cuentas = DB::connection('rrhh')->table('expediente_cuentas_banco')->whereIn('empleado_id', $ids)
             ->orderByDesc('es_principal')->orderBy('id')->get(['empleado_id', 'banco', 'tipo_cuenta', 'numero_cuenta'])
             ->unique('empleado_id')->keyBy('empleado_id');
@@ -215,14 +230,15 @@ class CentroReportesController extends Controller
             if ($liq <= 0) continue;
             $cta = $cuentas[$empId] ?? null;
             $esCheque = isset($cheque[$empId]);
+            $esLiq    = isset($enLiquidacion[$empId]);
             $filas[] = [
                 'empleado_id'   => $empId,
-                'forma_pago'    => $esCheque ? 'Cheque' : 'Transferencia',
+                'forma_pago'    => $esLiq ? 'Liquidación' : ($esCheque ? 'Cheque' : 'Transferencia'),
                 'banco'         => $cta->banco ?? '',
                 'tipo_cuenta'   => $cta->tipo_cuenta ?? '',
                 'numero_cuenta' => $cta->numero_cuenta ?? '',
                 'liquido'       => $liq,
-                'observacion'   => (!$esCheque && !$cta) ? 'Sin cuenta bancaria: registrar cuenta o marcar cheque' : '',
+                'observacion'   => $esLiq ? 'Retirado: va en el cheque del finiquito' : ((!$esCheque && !$cta) ? 'Sin cuenta bancaria: registrar cuenta o marcar cheque' : ''),
             ];
         }
         $filas = $this->conEmpleado($filas)
@@ -239,7 +255,8 @@ class CentroReportesController extends Controller
             'fecha_pago'           => $remesa->fecha_pago ?? null,
             'transferencia' => $grupo('Transferencia'),
             'cheque'        => $grupo('Cheque'),
-            'sin_cuenta'    => $filas->where('observacion', '!=', '')->count(),
+            'liquidacion'   => $grupo('Liquidación'),
+            'sin_cuenta'    => $filas->where('forma_pago', 'Transferencia')->where('numero_cuenta', '')->count(),
             'liquido'       => round($filas->sum('liquido'), 2),
             'filas'         => $filas,
         ]]);

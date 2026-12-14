@@ -362,6 +362,7 @@ class DesvinculacionesController extends RRHHBaseController
                 'indemnizacion' => (float) $d->liq_indemnizacion,
                 'vacacion'      => (float) $d->liq_vacacion,
                 'aguinaldo'     => (float) $d->liq_aguinaldo,
+                'propinas'      => (float) ($d->liq_propinas ?? 0),
                 'otros'         => (float) $d->liq_otros,
                 'total'         => (float) $d->liq_total,
                 'notas'         => $d->liq_notas,
@@ -404,6 +405,7 @@ class DesvinculacionesController extends RRHHBaseController
             'indemnizacion' => (float) $d->liq_indemnizacion,
             'vacacion'      => (float) $d->liq_vacacion,
             'aguinaldo'     => (float) $d->liq_aguinaldo,
+            'propinas'      => (float) ($d->liq_propinas ?? 0),
             'otros'         => (float) $d->liq_otros,
             'total'         => (float) $d->liq_total,
         ];
@@ -473,6 +475,7 @@ class DesvinculacionesController extends RRHHBaseController
             'indemnizacion' => 'required|numeric|min:0|max:999999',
             'vacacion'      => 'required|numeric|min:0|max:999999',
             'aguinaldo'     => 'required|numeric|min:0|max:999999',
+            'propinas'      => 'nullable|numeric|min:0|max:999999',
             'otros'         => 'nullable|numeric|min:0|max:999999',
             'notas'         => 'nullable|string|max:1000',
         ]);
@@ -482,13 +485,15 @@ class DesvinculacionesController extends RRHHBaseController
 
         $indem = $v['aplica_indemnizacion'] ? round((float) $v['indemnizacion'], 2) : 0.0;
         $otros = round((float) ($v['otros'] ?? 0), 2);
-        $total = round($indem + (float) $v['vacacion'] + (float) $v['aguinaldo'] + $otros, 2);
+        $propinas = round((float) ($v['propinas'] ?? 0), 2);
+        $total = round($indem + (float) $v['vacacion'] + (float) $v['aguinaldo'] + $propinas + $otros, 2);
 
         DB::connection('rrhh')->table('desvinculaciones')->where('id', $id)->update([
             'liq_aplica_indemnizacion' => (bool) $v['aplica_indemnizacion'],
             'liq_indemnizacion'     => $indem,
             'liq_vacacion'          => round((float) $v['vacacion'], 2),
             'liq_aguinaldo'         => round((float) $v['aguinaldo'], 2),
+            'liq_propinas'          => $propinas,
             'liq_otros'             => $otros,
             'liq_total'             => $total,
             'liq_detalle'           => json_encode($propuesta['detalle'], JSON_UNESCAPED_UNICODE),
@@ -499,7 +504,7 @@ class DesvinculacionesController extends RRHHBaseController
         ]);
 
         // Ya ajustada por Planillas: vacación proporcional como pago de vacaciones (con ISSS, AFP y renta);
-        // indemnización, aguinaldo y otros como "otro ingreso" (exentos)
+        // indemnización, aguinaldo, propinas pendientes y otros como "otro ingreso" (exentos)
         $vac      = round((float) $v['vacacion'], 2);
         $planilla = app(\App\Http\Controllers\Api\RRHH\PlanillasController::class)
             ->aplicarLiquidacionEnPlanilla($id, (int) $d->empleado_id, $d->fecha_efectiva->toDateString(), round($total - $vac, 2), $vac);
