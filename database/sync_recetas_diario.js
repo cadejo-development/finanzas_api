@@ -25,7 +25,7 @@ const { Pool } = require('pg');
 const SQL_CFG = {
   user: process.env.DB_USERNAME_ORIGEN, password: process.env.DB_PASSWORD_ORIGEN,
   server: process.env.DB_HOST_ORIGEN, port: 2033, database: 'olcomun',
-  options: { trustServerCertificate: true, encrypt: false, connectTimeout: 20000 },
+  options: { trustServerCertificate: true, encrypt: false, connectTimeout: 60000 },
 };
 const PG_CFG = {
   host: process.env.DB_HOST_COMPRAS || process.env.DB_HOST, port: 5432,
