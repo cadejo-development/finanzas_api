@@ -262,10 +262,8 @@ class IngresoPersonalController extends RRHHBaseController
                         \Carbon\Carbon::parse($periodo->fecha_inicio),
                         \Carbon\Carbon::parse($periodo->fecha_fin_estimada)
                     );
-                    // Contrato por servicios profesionales solo para quien entra en período de prueba;
-                    // indefinidos sin prueba y temporales ya tienen su contrato desde la contratación.
-                    $contratoPS = $this->autoGenerarContratoPS($ingreso);
                 }
+                $contratoPS = $this->autoGenerarContratoPS($ingreso);
             }
 
             $ingreso->load('periodoPrueba');

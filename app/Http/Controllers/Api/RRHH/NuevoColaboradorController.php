@@ -472,9 +472,9 @@ class NuevoColaboradorController extends RRHHBaseController
             }
 
             // ── 7. Ingreso de Personal + Período de Prueba ─────────────────
-            // Toda contratación queda como ingreso "pendiente" para darle seguimiento en
-            // Ingresos de Personal hasta que la jefatura confirme que se presentó.
-            {
+            // Solo temporales y período de prueba (honorarios) pasan a Ingresos de Personal;
+            // los indefinidos sin prueba entran directo a planilla de salarios.
+            if ($esTemporal || $tienePeriodoPrueba) {
                 $ingreso = IngresoPersonal::create([
                     'empleado_id'       => $empleadoId,
                     'registrado_por_id' => $request->user()?->id,
