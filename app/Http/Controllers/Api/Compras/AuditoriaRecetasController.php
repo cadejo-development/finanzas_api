@@ -894,7 +894,7 @@ class AuditoriaRecetasController extends Controller
                     ->where('e.sucursal_id', $auditoria->sucursal_id)
                     ->where('e.activo', true)
                     ->where('u.activo', true)
-                    ->whereRaw("LOWER(c.nombre) LIKE '%gerente%'")
+                    ->whereRaw("LOWER(c.nombre) LIKE '%gerente%' OR LOWER(c.nombre) LIKE '%chef ejecutivo%'")
                     ->selectRaw('NULLIF(TRIM(u.email), \'\') AS email_destino')
                     ->pluck('email_destino');
 
