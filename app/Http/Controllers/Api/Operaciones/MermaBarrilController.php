@@ -912,6 +912,107 @@ class MermaBarrilController extends Controller
             ];
         })->filter()->sortByDesc('fisico_oz')->values();
 
+        // ── Por cerveza — merma no explicada (neta/consumo) ──────────────
+        $itemsDetalle = DB::connection('compras')
+            ->table('merma_inv_items as ii')
+            ->whereIn('ii.inventario_id', $ids)
+            ->select('ii.id as item_id', 'ii.inventario_id', 'ii.cerveza_id',
+                     'ii.inicial_oz', 'ii.final_cerrados_p', 'ii.final_cerrados_g')
+            ->get();
+
+        $barrilesConectBeer = DB::connection('compras')
+            ->table('merma_barriles_conectados')
+            ->whereIn('item_id', $itemsDetalle->pluck('item_id'))
+            ->select('item_id', 'tamanio', 'peso_lb')
+            ->get()
+            ->groupBy('item_id');
+
+        $entradasBeer = DB::connection('compras')->table('merma_entradas')
+            ->selectRaw('inventario_id, cerveza_id, tamanio, SUM(cantidad) AS cnt')
+            ->whereIn('inventario_id', $ids)
+            ->groupBy('inventario_id', 'cerveza_id', 'tamanio')
+            ->get()->groupBy('inventario_id');
+
+        $ventasBeer = DB::connection('compras')->table('merma_ventas_brilo')
+            ->selectRaw('inventario_id, cerveza_id, SUM(CAST(oz_efectivas AS DECIMAL(10,4))) AS oz')
+            ->whereIn('inventario_id', $ids)
+            ->groupBy('inventario_id', 'cerveza_id')
+            ->get()->groupBy('inventario_id');
+
+        $cocinaBeer = DB::connection('compras')->table('merma_cocina')
+            ->selectRaw('inventario_id, cerveza_id, SUM(CAST(oz_calculado AS DECIMAL(10,4))) AS oz')
+            ->whereIn('inventario_id', $ids)
+            ->groupBy('inventario_id', 'cerveza_id')
+            ->get()->groupBy('inventario_id');
+
+        $otrosBeer = DB::connection('compras')->table('merma_otros_usos')
+            ->selectRaw('inventario_id, cerveza_id, SUM(CAST(oz_calculado AS DECIMAL(10,4))) AS oz')
+            ->whereIn('inventario_id', $ids)
+            ->groupBy('inventario_id', 'cerveza_id')
+            ->get()->groupBy('inventario_id');
+
+        $taraP = (float)($cfg->tara_pequeno_lb ?? 14);
+        $taraG = (float)($cfg->tara_grande_lb  ?? 28);
+        $dens  = (float)($cfg->densidad_kg_l   ?? 1.0100);
+        $LB2KG = 0.453592;
+        $L2OZ  = 33.814;
+
+        $acumBeer = [];
+        foreach ($itemsDetalle->groupBy('inventario_id') as $invId => $items) {
+            $ventasTotalInv = (float)(collect($ventasBeer[$invId] ?? [])->sum('oz'));
+            $fisicaInv      = (float)($mfisica[$invId] ?? 0);
+
+            foreach ($items as $item) {
+                $cid = $item->cerveza_id;
+
+                $entradasOz = collect($entradasBeer[$invId] ?? [])
+                    ->where('cerveza_id', $cid)
+                    ->sum(fn($e) => (float)$e->cnt * ($e->tamanio === 'p' ? $ozP : $ozG));
+
+                $kegOz = collect($barrilesConectBeer[$item->item_id] ?? [])
+                    ->sum(function ($bc) use ($taraP, $taraG, $dens, $LB2KG, $L2OZ) {
+                        $tara = $bc->tamanio === 'p' ? $taraP : $taraG;
+                        $neto = max(0, (float)$bc->peso_lb - $tara);
+                        return $neto * $LB2KG / $dens * $L2OZ;
+                    });
+
+                $finalOz   = $kegOz + (float)($item->final_cerrados_p ?? 0) * $ozP
+                                    + (float)($item->final_cerrados_g ?? 0) * $ozG;
+                $fisico    = (float)($item->inicial_oz ?? 0) + $entradasOz;
+                $consumido = $fisico - $finalOz;
+
+                if ($fisico == 0) continue;
+
+                $ventasOz = (float)(collect($ventasBeer[$invId] ?? [])->where('cerveza_id', $cid)->sum('oz'));
+                $cocinaOz = (float)(collect($cocinaBeer[$invId] ?? [])->where('cerveza_id', $cid)->sum('oz'));
+                $otrosOz  = (float)(collect($otrosBeer[$invId]  ?? [])->where('cerveza_id', $cid)->sum('oz'));
+                $mfBeer   = $ventasTotalInv > 0 ? $fisicaInv * ($ventasOz / $ventasTotalInv) : 0;
+                $neta     = $fisico - $ventasOz - $cocinaOz - $otrosOz - $mfBeer - $finalOz;
+
+                if (!isset($acumBeer[$cid])) {
+                    $acumBeer[$cid] = ['consumo' => 0.0, 'neta' => 0.0, 'dias' => 0];
+                }
+                $acumBeer[$cid]['consumo'] += $consumido;
+                $acumBeer[$cid]['neta']    += $neta;
+                $acumBeer[$cid]['dias']    += 1;
+            }
+        }
+
+        $porCervezaMerma = $cervezas->map(function ($c) use ($acumBeer) {
+            $acum = $acumBeer[$c->id] ?? null;
+            if (!$acum || $acum['consumo'] <= 0) return null;
+            $pct = round($acum['neta'] / $acum['consumo'] * 100, 2);
+            return [
+                'cerveza_id'   => $c->id,
+                'nombre'       => $c->nombre,
+                'color_hex'    => $c->color_hex ?? '#888',
+                'pct_promedio' => $pct,
+                'neta_oz'      => round($acum['neta'], 1),
+                'consumo_oz'   => round($acum['consumo'], 1),
+                'dias'         => $acum['dias'],
+            ];
+        })->filter()->sortByDesc('pct_promedio')->values();
+
         // ── Por día de semana ────────────────────────────────────────────
         $diasNombres = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
         $porDiaSemana = $rows->groupBy(function ($r) {
@@ -1015,9 +1116,10 @@ class MermaBarrilController extends Controller
                 'mejor_sucursal' => $mejor   ? ['nombre' => $mejor['nombre'],   'pct' => $mejor['pct_promedio']]   : null,
                 'peor_sucursal'  => $peorSuc  ? ['nombre' => $peorSuc['nombre'],  'pct' => $peorSuc['pct_promedio']]  : null,
             ],
-            'causas'         => $causas,
-            'por_cerveza'    => $porCerveza,
-            'por_dia_semana' => $porDiaSemana,
+            'causas'           => $causas,
+            'por_cerveza'      => $porCerveza,
+            'por_cerveza_merma'=> $porCervezaMerma,
+            'por_dia_semana'   => $porDiaSemana,
             'eficiencia'     => $eficiencia,
             'vs_anterior'    => $vsAnterior,
         ]);
