@@ -895,6 +895,7 @@ Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tec
     Route::get('costo-patronal',      [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'costoPatronal']);
     Route::get('descuentos-acreedor', [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'descuentosAcreedor']);
     Route::get('spu',                 [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'spu']);
+    Route::post('conciliacion-banco', [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'conciliacionBanco']);
 });
 
 // Constancias de salario con QR (emisión: nómina; verificación pública por token)

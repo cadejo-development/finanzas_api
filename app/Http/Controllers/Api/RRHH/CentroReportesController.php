@@ -169,6 +169,122 @@ class CentroReportesController extends Controller
             ->get();
     }
 
+    // ─── Conciliación con el archivo del banco (.PRN del BAC) ────────────────
+
+    /**
+     * POST /rrhh/reportes/conciliacion-banco  (archivo, tipo, anio, mes, quincena)
+     * Compara el líquido de la planilla del portal contra el archivo de transferencias del BAC.
+     * Identifica a cada persona del archivo por DUI y, si no, por número de cuenta.
+     * Quien está marcado con pago con cheque no debe venir en el archivo.
+     */
+    public function conciliacionBanco(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'archivo'  => 'required|file|max:4096',
+            'tipo'     => 'required|in:' . implode(',', self::TIPOS),
+            'anio'     => 'required|integer|min:2020|max:2099',
+            'mes'      => 'required|integer|min:1|max:12',
+            'quincena' => 'required|integer|in:1,2',
+        ]);
+        [$anio, $mes, $q, $tipo] = [(int) $v['anio'], (int) $v['mes'], (int) $v['quincena'], $v['tipo']];
+
+        // 1. Archivo del banco
+        $txt = file_get_contents($request->file('archivo')->getRealPath());
+        if (!mb_check_encoding($txt, 'UTF-8')) $txt = mb_convert_encoding($txt, 'UTF-8', 'ISO-8859-1');
+        $enc = null; $lineas = [];
+        foreach (preg_split('/\r\n|\n|\r/', $txt) as $ln) {
+            if (preg_match('/^B\d{9}\s+(\d{8})\s+(\d+)\s+(\d+)/', $ln, $m)) {
+                $enc = ['fecha' => $m[1], 'total' => round($m[2] / 100, 2), 'registros' => (int) $m[3], 'planilla_no' => (int) substr($ln, 6, 4)];
+            } elseif (preg_match('/^T\d{9}(\d+)\s+\d*?(\d{8})\s+(\d+)\s+(.*)$/', $ln, $m)) {
+                $resto = rtrim($m[4]);
+                $dui = preg_match('/(\d{9})$/', $resto, $d) ? $d[1] : null;
+                $concepto = trim(preg_replace('/\d{9}$/', '', $resto));
+                $nombre = trim(preg_replace('/^Pago Planilla\s+.{0,16}/u', '', $concepto));
+                $lineas[] = ['cuenta' => $m[1], 'monto' => round($m[3] / 100, 2), 'dui' => $dui, 'nombre' => $nombre];
+            }
+        }
+        if (!$lineas) {
+            return response()->json(['success' => false, 'message' => 'El archivo no tiene el formato de remesa del BAC (.PRN).'], 422);
+        }
+
+        // 2. Líquido de la planilla del portal
+        $planilla = match ($tipo) {
+            'salarios' => DB::connection('rrhh')->table('planilla_lineas as pl')
+                ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
+                ->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $q)
+                ->where('p.tipo_planilla', 'salarios')->where('pl.estado', 'activo')
+                ->groupBy('pl.empleado_id')->selectRaw('pl.empleado_id, SUM(pl.salario_neto) AS liquido')->pluck('liquido', 'empleado_id'),
+            'honorarios' => DB::connection('rrhh')->table('planilla_sp_lineas as l')
+                ->join('planillas_sp as p', 'p.id', '=', 'l.planilla_sp_id')
+                ->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $q)
+                ->groupBy('l.empleado_id')->selectRaw('l.empleado_id, SUM(l.liquido) AS liquido')->pluck('liquido', 'empleado_id'),
+            'propinas' => DB::connection('rrhh')->table('propina_detalles as d')
+                ->join('propina_periodos as p', 'p.id', '=', 'd.periodo_id')
+                ->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $q)->where('d.incluido', true)
+                ->groupBy('d.empleado_id')->selectRaw('d.empleado_id, SUM(COALESCE(d.total_propina,0)) AS liquido')->pluck('liquido', 'empleado_id'),
+        };
+        if ($planilla->isEmpty()) {
+            return response()->json(['success' => false, 'message' => "No hay planilla de {$tipo} en el portal para ese período."], 422);
+        }
+
+        // 3. Identificar cada transferencia: DUI y, si no, número de cuenta
+        $soloDig = fn ($s) => preg_replace('/\D/', '', (string) $s);
+        $porDui = DB::connection('rrhh')->table('expediente_documentos')->where('tipo', 'dui')->whereNotNull('numero')
+            ->get(['empleado_id', 'numero'])->mapWithKeys(fn ($d) => [$soloDig($d->numero) => $d->empleado_id]);
+        $porCuenta = DB::connection('rrhh')->table('expediente_cuentas_banco')->whereNotNull('numero_cuenta')
+            ->get(['empleado_id', 'numero_cuenta'])->mapWithKeys(fn ($c) => [ltrim($soloDig($c->numero_cuenta), '0') => $c->empleado_id]);
+        $cheque = DB::connection('rrhh')->table('empleado_pago_cheque')->where('activo', true)->pluck('empleado_id')->flip();
+
+        $banco = []; $sinIdentificar = [];
+        foreach ($lineas as $l) {
+            $emp = ($l['dui'] ? ($porDui[$l['dui']] ?? null) : null) ?? ($porCuenta[ltrim($l['cuenta'], '0')] ?? null);
+            if ($emp) $banco[$emp] = round(($banco[$emp] ?? 0) + $l['monto'], 2);
+            else $sinIdentificar[] = $l;
+        }
+
+        // 4. Filas
+        $filas = [];
+        foreach (collect(array_keys($planilla->all()))->merge(array_keys($banco))->unique() as $empId) {
+            $liq = round((float) ($planilla[$empId] ?? 0), 2);
+            $bco = round((float) ($banco[$empId] ?? 0), 2);
+            if ($liq == 0 && $bco == 0) continue;
+            $esCheque = isset($cheque[$empId]);
+            $estado = match (true) {
+                $esCheque && $bco == 0        => 'Cheque (fuera del banco)',
+                $esCheque                     => 'Marcado con cheque pero va en el banco',
+                abs($liq - $bco) < 0.005      => 'Cuadra',
+                $bco == 0                     => 'No está en el archivo del banco',
+                $liq == 0                     => 'No está en la planilla del portal',
+                default                       => 'Diferencia de monto',
+            };
+            $filas[] = ['empleado_id' => $empId, 'forma_pago' => $esCheque ? 'Cheque' : 'Transferencia',
+                'liquido_planilla' => $liq, 'monto_banco' => $bco, 'diferencia' => round($liq - $bco, 2), 'estado' => $estado];
+        }
+        foreach ($sinIdentificar as $l) {
+            $filas[] = ['empleado_id' => null, 'codigo' => '', 'nombres' => $l['nombre'], 'forma_pago' => 'Transferencia',
+                'liquido_planilla' => 0, 'monto_banco' => $l['monto'], 'diferencia' => -$l['monto'],
+                'estado' => 'No identificado en el portal (cuenta …' . substr($l['cuenta'], -4) . ')'];
+        }
+        $orden = fn ($r) => str_starts_with($r->estado, 'Cuadra') ? 2 : (str_starts_with($r->estado, 'Cheque') ? 1 : 0);
+        $filas = $this->conEmpleado($filas)->sort(fn ($a, $b) => [$orden($a), (string) $a->apellidos] <=> [$orden($b), (string) $b->apellidos])->values();
+
+        $sumaBanco = round(array_sum(array_column($lineas, 'monto')), 2);
+        $liquido   = round((float) $planilla->sum(), 2);
+        $cheques   = round((float) $filas->where('forma_pago', 'Cheque')->sum('liquido_planilla'), 2);
+
+        return response()->json(['success' => true, 'data' => [
+            'archivo'  => ['planilla_no' => $enc['planilla_no'] ?? null, 'fecha' => $enc['fecha'] ?? null,
+                           'total_encabezado' => $enc['total'] ?? null, 'registros_encabezado' => $enc['registros'] ?? null,
+                           'total_lineas' => $sumaBanco, 'registros' => count($lineas),
+                           'encabezado_cuadra' => $enc ? (abs($enc['total'] - $sumaBanco) < 0.005 && $enc['registros'] === count($lineas)) : null],
+            'planilla' => ['liquido' => $liquido, 'empleados' => $planilla->filter(fn ($x) => (float) $x != 0)->count()],
+            'cheques'  => ['total' => $cheques, 'empleados' => $filas->where('forma_pago', 'Cheque')->where('liquido_planilla', '>', 0)->count()],
+            'diferencia' => round($liquido - $sumaBanco - $cheques, 2),
+            'por_estado' => $filas->groupBy('estado')->map(fn ($g, $k) => ['estado' => $k, 'empleados' => $g->count(), 'diferencia' => round($g->sum('diferencia'), 2)])->values(),
+            'filas'    => $filas,
+        ]]);
+    }
+
     // ─── Costo patronal ──────────────────────────────────────────────────────
 
     /** GET /rrhh/reportes/costo-patronal?anio&mes[&quincena] — solo planilla de salarios */
