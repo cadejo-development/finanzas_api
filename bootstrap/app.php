@@ -24,6 +24,12 @@ return Application::configure(basePath: dirname(__DIR__))
             'permission' => \App\Http\Middleware\CheckPermission::class,
             'view-as'    => \App\Http\Middleware\ViewAsMiddleware::class,
         ]);
+
+        // Usar nuestro Authenticate que nunca llama route('login')
+        $middleware->replace(
+            \Illuminate\Auth\Middleware\Authenticate::class,
+            \App\Http\Middleware\Authenticate::class,
+        );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // Rutas API sin token → 401 JSON (evita redirect a route('login') que no existe)
