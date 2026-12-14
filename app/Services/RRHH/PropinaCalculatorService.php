@@ -304,13 +304,14 @@ class PropinaCalculatorService
 
         // Calcular propina tabla y valor punto
         $ventaSinIva   = (float) $periodo->venta_quincena;
-        // Sucursal con propina fija: el monto es QUINCENAL (se reparte completo cada quincena), sin depender de la venta.
-        // La columna conserva el nombre monto_fijo_mensual por compatibilidad.
-        $fijoQuincenal = $config ? (float) ($config->monto_fijo_mensual ?? 0) : 0.0;
-        $propinaTabla  = $fijoQuincenal > 0
-            ? round($fijoQuincenal, 2)
+        // Sucursal con propina fija (Aeropuerto 1, Malcriadas): monto MENSUAL POR PERSONA, sin depender de la venta
+        // ni de los puntos. Cada quincena le toca la mitad, proporcional a sus días laborados.
+        $fijoMensual   = $config ? (float) ($config->monto_fijo_mensual ?? 0) : 0.0;
+        $fijoQuincena  = round($fijoMensual / 2, 2);
+        $propinaTabla  = $fijoMensual > 0
+            ? round($fijoQuincena * count($empDatos), 2)
             : round($ventaSinIva * $pctPropina * $pctDist, 2);
-        $valorPunto    = $puntosTotal > 0 ? round($propinaTabla / $puntosTotal, 4) : 0.0;
+        $valorPunto    = ($fijoMensual <= 0 && $puntosTotal > 0) ? round($propinaTabla / $puntosTotal, 4) : 0.0;
 
         // Sobrante pendiente de períodos anteriores
         $sobrantePendiente = $this->getSobrantePendiente($periodo->sucursal_id);
@@ -323,8 +324,12 @@ class PropinaCalculatorService
             $diasNoLab = min($ausencias['dias_no_laborados'], $emp['dias_max']);
             $diasLab   = max(0, $emp['dias_max'] - $diasNoLab);
 
-            $propinaDiaria  = $diasQ > 0 ? round($valorPunto * $emp['puntos'] / $diasQ, 4) : 0.0;
-            $propinaQ       = round($propinaDiaria * $diasLab, 2);
+            $propinaDiaria  = $diasQ > 0
+                ? ($fijoMensual > 0 ? round($fijoQuincena / $diasQ, 4) : round($valorPunto * $emp['puntos'] / $diasQ, 4))
+                : 0.0;
+            $propinaQ       = ($fijoMensual > 0 && $diasQ > 0)
+                ? round($fijoQuincena * min($diasLab, $diasQ) / $diasQ, 2)
+                : round($propinaDiaria * $diasLab, 2);
             $adicional      = $this->resolverAdicional($emp['cargo_id'], $periodo->sucursal_id);
             $total          = round($propinaQ + $adicional, 2);
 
