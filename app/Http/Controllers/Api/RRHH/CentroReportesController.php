@@ -169,18 +169,17 @@ class CentroReportesController extends Controller
             ->get();
     }
 
-    // ─── Conciliación con el archivo del banco (.PRN del BAC) ────────────────
+    // ─── Remesa bancaria: pagos de la quincena por transferencia y por cheque ─
 
     /**
-     * POST /rrhh/reportes/conciliacion-banco  (archivo, tipo, anio, mes, quincena)
-     * Compara el líquido de la planilla del portal contra el archivo de transferencias del BAC.
-     * Identifica a cada persona del archivo por DUI y, si no, por número de cuenta.
-     * Quien está marcado con pago con cheque no debe venir en el archivo.
+     * GET /rrhh/reportes/remesa-banco?tipo&anio&mes&quincena
+     * Líquido por persona con su cuenta bancaria principal y forma de pago.
+     * El total "transferencia" es lo que debe sumar el archivo del banco; los marcados
+     * con pago con cheque van aparte. Alerta a quien no tiene cuenta y no es cheque.
      */
-    public function conciliacionBanco(Request $request): JsonResponse
+    public function remesaBanco(Request $request): JsonResponse
     {
         $v = $request->validate([
-            'archivo'  => 'required|file|max:4096',
             'tipo'     => 'required|in:' . implode(',', self::TIPOS),
             'anio'     => 'required|integer|min:2020|max:2099',
             'mes'      => 'required|integer|min:1|max:12',
@@ -188,26 +187,6 @@ class CentroReportesController extends Controller
         ]);
         [$anio, $mes, $q, $tipo] = [(int) $v['anio'], (int) $v['mes'], (int) $v['quincena'], $v['tipo']];
 
-        // 1. Archivo del banco
-        $txt = file_get_contents($request->file('archivo')->getRealPath());
-        if (!mb_check_encoding($txt, 'UTF-8')) $txt = mb_convert_encoding($txt, 'UTF-8', 'ISO-8859-1');
-        $enc = null; $lineas = [];
-        foreach (preg_split('/\r\n|\n|\r/', $txt) as $ln) {
-            if (preg_match('/^B\d{9}\s+(\d{8})\s+(\d+)\s+(\d+)/', $ln, $m)) {
-                $enc = ['fecha' => $m[1], 'total' => round($m[2] / 100, 2), 'registros' => (int) $m[3], 'planilla_no' => (int) substr($ln, 6, 4)];
-            } elseif (preg_match('/^T\d{9}(\d+)\s+\d*?(\d{8})\s+(\d+)\s+(.*)$/', $ln, $m)) {
-                $resto = rtrim($m[4]);
-                $dui = preg_match('/(\d{9})$/', $resto, $d) ? $d[1] : null;
-                $concepto = trim(preg_replace('/\d{9}$/', '', $resto));
-                $nombre = trim(preg_replace('/^Pago Planilla\s+.{0,16}/u', '', $concepto));
-                $lineas[] = ['cuenta' => $m[1], 'monto' => round($m[3] / 100, 2), 'dui' => $dui, 'nombre' => $nombre];
-            }
-        }
-        if (!$lineas) {
-            return response()->json(['success' => false, 'message' => 'El archivo no tiene el formato de remesa del BAC (.PRN).'], 422);
-        }
-
-        // 2. Líquido de la planilla del portal
         $planilla = match ($tipo) {
             'salarios' => DB::connection('rrhh')->table('planilla_lineas as pl')
                 ->join('planillas as p', 'p.id', '=', 'pl.planilla_id')
@@ -223,66 +202,144 @@ class CentroReportesController extends Controller
                 ->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $q)->where('d.incluido', true)
                 ->groupBy('d.empleado_id')->selectRaw('d.empleado_id, SUM(COALESCE(d.total_propina,0)) AS liquido')->pluck('liquido', 'empleado_id'),
         };
-        if ($planilla->isEmpty()) {
-            return response()->json(['success' => false, 'message' => "No hay planilla de {$tipo} en el portal para ese período."], 422);
-        }
 
-        // 3. Identificar cada transferencia: DUI y, si no, número de cuenta
-        $soloDig = fn ($s) => preg_replace('/\D/', '', (string) $s);
-        $porDui = DB::connection('rrhh')->table('expediente_documentos')->where('tipo', 'dui')->whereNotNull('numero')
-            ->get(['empleado_id', 'numero'])->mapWithKeys(fn ($d) => [$soloDig($d->numero) => $d->empleado_id]);
-        $porCuenta = DB::connection('rrhh')->table('expediente_cuentas_banco')->whereNotNull('numero_cuenta')
-            ->get(['empleado_id', 'numero_cuenta'])->mapWithKeys(fn ($c) => [ltrim($soloDig($c->numero_cuenta), '0') => $c->empleado_id]);
-        $cheque = DB::connection('rrhh')->table('empleado_pago_cheque')->where('activo', true)->pluck('empleado_id')->flip();
+        $ids = $planilla->keys()->all();
+        $cuentas = DB::connection('rrhh')->table('expediente_cuentas_banco')->whereIn('empleado_id', $ids)
+            ->orderByDesc('es_principal')->orderBy('id')->get(['empleado_id', 'banco', 'tipo_cuenta', 'numero_cuenta'])
+            ->unique('empleado_id')->keyBy('empleado_id');
+        $cheque = DB::connection('rrhh')->table('empleado_pago_cheque')->where('activo', true)->whereIn('empleado_id', $ids)->pluck('empleado_id')->flip();
 
-        $banco = []; $sinIdentificar = [];
-        foreach ($lineas as $l) {
-            $emp = ($l['dui'] ? ($porDui[$l['dui']] ?? null) : null) ?? ($porCuenta[ltrim($l['cuenta'], '0')] ?? null);
-            if ($emp) $banco[$emp] = round(($banco[$emp] ?? 0) + $l['monto'], 2);
-            else $sinIdentificar[] = $l;
-        }
-
-        // 4. Filas
         $filas = [];
-        foreach (collect(array_keys($planilla->all()))->merge(array_keys($banco))->unique() as $empId) {
-            $liq = round((float) ($planilla[$empId] ?? 0), 2);
-            $bco = round((float) ($banco[$empId] ?? 0), 2);
-            if ($liq == 0 && $bco == 0) continue;
+        foreach ($planilla as $empId => $liq) {
+            $liq = round((float) $liq, 2);
+            if ($liq <= 0) continue;
+            $cta = $cuentas[$empId] ?? null;
             $esCheque = isset($cheque[$empId]);
-            $estado = match (true) {
-                $esCheque && $bco == 0        => 'Cheque (fuera del banco)',
-                $esCheque                     => 'Marcado con cheque pero va en el banco',
-                abs($liq - $bco) < 0.005      => 'Cuadra',
-                $bco == 0                     => 'No está en el archivo del banco',
-                $liq == 0                     => 'No está en la planilla del portal',
-                default                       => 'Diferencia de monto',
-            };
-            $filas[] = ['empleado_id' => $empId, 'forma_pago' => $esCheque ? 'Cheque' : 'Transferencia',
-                'liquido_planilla' => $liq, 'monto_banco' => $bco, 'diferencia' => round($liq - $bco, 2), 'estado' => $estado];
+            $filas[] = [
+                'empleado_id'   => $empId,
+                'forma_pago'    => $esCheque ? 'Cheque' : 'Transferencia',
+                'banco'         => $cta->banco ?? '',
+                'tipo_cuenta'   => $cta->tipo_cuenta ?? '',
+                'numero_cuenta' => $cta->numero_cuenta ?? '',
+                'liquido'       => $liq,
+                'observacion'   => (!$esCheque && !$cta) ? 'Sin cuenta bancaria: registrar cuenta o marcar cheque' : '',
+            ];
         }
-        foreach ($sinIdentificar as $l) {
-            $filas[] = ['empleado_id' => null, 'codigo' => '', 'nombres' => $l['nombre'], 'forma_pago' => 'Transferencia',
-                'liquido_planilla' => 0, 'monto_banco' => $l['monto'], 'diferencia' => -$l['monto'],
-                'estado' => 'No identificado en el portal (cuenta …' . substr($l['cuenta'], -4) . ')'];
-        }
-        $orden = fn ($r) => str_starts_with($r->estado, 'Cuadra') ? 2 : (str_starts_with($r->estado, 'Cheque') ? 1 : 0);
-        $filas = $this->conEmpleado($filas)->sort(fn ($a, $b) => [$orden($a), (string) $a->apellidos] <=> [$orden($b), (string) $b->apellidos])->values();
+        $filas = $this->conEmpleado($filas)
+            ->sort(fn ($a, $b) => [$a->forma_pago, (string) $a->apellidos] <=> [$b->forma_pago, (string) $b->apellidos])->values();
 
-        $sumaBanco = round(array_sum(array_column($lineas, 'monto')), 2);
-        $liquido   = round((float) $planilla->sum(), 2);
-        $cheques   = round((float) $filas->where('forma_pago', 'Cheque')->sum('liquido_planilla'), 2);
+        $remesa = DB::connection('rrhh')->table('remesas_banco')
+            ->where(['tipo' => $tipo, 'anio' => $anio, 'mes' => $mes, 'quincena' => $q])->first();
 
+        $grupo = fn ($f) => ['empleados' => $filas->where('forma_pago', $f)->count(), 'total' => round($filas->where('forma_pago', $f)->sum('liquido'), 2)];
         return response()->json(['success' => true, 'data' => [
-            'archivo'  => ['planilla_no' => $enc['planilla_no'] ?? null, 'fecha' => $enc['fecha'] ?? null,
-                           'total_encabezado' => $enc['total'] ?? null, 'registros_encabezado' => $enc['registros'] ?? null,
-                           'total_lineas' => $sumaBanco, 'registros' => count($lineas),
-                           'encabezado_cuadra' => $enc ? (abs($enc['total'] - $sumaBanco) < 0.005 && $enc['registros'] === count($lineas)) : null],
-            'planilla' => ['liquido' => $liquido, 'empleados' => $planilla->filter(fn ($x) => (float) $x != 0)->count()],
-            'cheques'  => ['total' => $cheques, 'empleados' => $filas->where('forma_pago', 'Cheque')->where('liquido_planilla', '>', 0)->count()],
-            'diferencia' => round($liquido - $sumaBanco - $cheques, 2),
-            'por_estado' => $filas->groupBy('estado')->map(fn ($g, $k) => ['estado' => $k, 'empleados' => $g->count(), 'diferencia' => round($g->sum('diferencia'), 2)])->values(),
-            'filas'    => $filas,
+            'tipo' => $tipo, 'anio' => $anio, 'mes' => $mes, 'quincena' => $q,
+            'correlativo'          => $this->correlativoPara($tipo, $anio, $mes, $q),
+            'correlativo_asignado' => (bool) $remesa,
+            'fecha_pago'           => $remesa->fecha_pago ?? null,
+            'transferencia' => $grupo('Transferencia'),
+            'cheque'        => $grupo('Cheque'),
+            'sin_cuenta'    => $filas->where('observacion', '!=', '')->count(),
+            'liquido'       => round($filas->sum('liquido'), 2),
+            'filas'         => $filas,
         ]]);
+    }
+
+    /** Código de cliente de Cadejo en el BAC (posiciones 2-6 del archivo). */
+    private const BAC_CLIENTE = '46020';
+    /** Último correlativo usado por BRILO antes del portal (2Q noviembre 2026: 959, 960, 961). */
+    private const BAC_ULTIMO_BRILO = 961;
+
+    /** Orden dentro del bloque de cada quincena (como en BRILO: 959 salarios, 960 propinas, 961 honorarios). */
+    private const BAC_ORDEN = ['salarios' => 0, 'propinas' => 1, 'honorarios' => 2];
+
+    /**
+     * Correlativo que le corresponde a una planilla: cada quincena reserva un bloque de 3
+     * números (salarios, propinas, honorarios), sin importar cuál se genere primero.
+     */
+    private function correlativoPara(string $tipo, int $anio, int $mes, int $q): int
+    {
+        $t = DB::connection('rrhh')->table('remesas_banco');
+        $propio = (clone $t)->where(['tipo' => $tipo, 'anio' => $anio, 'mes' => $mes, 'quincena' => $q])->value('numero');
+        if ($propio) return (int) $propio;
+        $hermana = (clone $t)->where(['anio' => $anio, 'mes' => $mes, 'quincena' => $q])->first(['tipo', 'numero']);
+        $base = $hermana
+            ? $hermana->numero - self::BAC_ORDEN[$hermana->tipo]
+            : max(self::BAC_ULTIMO_BRILO, (int) (clone $t)->max('numero')) + 1;
+        return $base + self::BAC_ORDEN[$tipo];
+    }
+
+    /**
+     * GET /rrhh/reportes/remesa-banco/prn?tipo&anio&mes&quincena&numero&fecha
+     * Archivo de transferencias en el formato del BAC (.PRN, ancho fijo, ISO-8859-1, CRLF):
+     *   Encabezado (61): B + cliente(5) + planilla(4) + 25 esp + fecha AAAAMMDD + total centavos (13, der.) + registros (5, der.)
+     *   Detalle (131):   T + cliente(5) + planilla(4) + cuenta (20, izq.) + correlativo+fecha (13, der.)
+     *                    + monto centavos (13, der.) + 5 esp + concepto (61, izq.) + DUI 9 dígitos
+     * Solo transferencias: quedan fuera los marcados con cheque y quienes no tienen cuenta.
+     */
+    public function remesaBancoPrn(Request $request)
+    {
+        $v = $request->validate([
+            'numero' => 'nullable|integer|min:1|max:9999',
+            'fecha'  => 'required|date',
+        ]);
+        $datos = $this->remesaBanco($request)->getData(true)['data'];
+
+        // Correlativo: el ya asignado a esta planilla; si no, el indicado o el siguiente libre
+        $clave  = ['tipo' => $datos['tipo'], 'anio' => $datos['anio'], 'mes' => $datos['mes'], 'quincena' => $datos['quincena']];
+        $tabla  = fn () => DB::connection('rrhh')->table('remesas_banco');
+        $previa = $tabla()->where($clave)->first();
+        $num    = (int) ($v['numero'] ?? 0) ?: $this->correlativoPara($clave['tipo'], $clave['anio'], $clave['mes'], $clave['quincena']);
+        if ($tabla()->where('numero', $num)->where(fn ($w) => $w->where('tipo', '!=', $clave['tipo'])->orWhere('anio', '!=', $clave['anio'])
+                ->orWhere('mes', '!=', $clave['mes'])->orWhere('quincena', '!=', $clave['quincena']))->exists()) {
+            return response()->json(['success' => false, 'message' => "El correlativo {$num} ya se usó en otra planilla."], 422);
+        }
+        $numero = str_pad((string) $num, 4, '0', STR_PAD_LEFT);
+        $v['numero'] = $num;
+        $fecha  = Carbon::parse($v['fecha'])->format('Ymd');
+        $desc   = ['salarios' => 'PLANILLA DE SALARIOS', 'honorarios' => 'PLANILLA DE HONORARIOS', 'propinas' => 'PLANILLA DE PROPINA'][$datos['tipo']];
+
+        $trans = collect($datos['filas'])->filter(fn ($r) => $r['forma_pago'] === 'Transferencia' && $r['numero_cuenta'] !== '')
+            ->sortBy(fn ($r) => str_pad((string) $r['codigo'], 10, '0', STR_PAD_LEFT))->values();
+        $duis = DB::connection('rrhh')->table('expediente_documentos')->where('tipo', 'dui')
+            ->whereIn('empleado_id', $trans->pluck('empleado_id'))->pluck('numero', 'empleado_id');
+
+        $mayus = fn ($s) => mb_strtoupper(trim(preg_replace('/\s+/', ' ', (string) $s)), 'UTF-8');
+        $lineas = []; $total = 0;
+        foreach ($trans as $i => $r) {
+            $cent  = (int) round($r['liquido'] * 100);
+            $total += $cent;
+            $cuenta = preg_replace('/\D/', '', $r['numero_cuenta']);
+            $concepto = mb_substr('Pago Planilla ' . mb_substr($desc, 0, 16) . ' ' . $mayus($r['nombres'] . ' ' . $r['apellidos']), 0, 61);
+            $dui = substr(preg_replace('/\D/', '', (string) ($duis[$r['empleado_id']] ?? '')), 0, 9);
+            $lineas[] = 'T' . self::BAC_CLIENTE . $numero
+                . str_pad(substr($cuenta, 0, 20), 20)
+                . str_pad(($i + 1) . $fecha, 13, ' ', STR_PAD_LEFT)
+                . str_pad((string) $cent, 13, ' ', STR_PAD_LEFT)
+                . str_repeat(' ', 5)
+                . $concepto . str_repeat(' ', 61 - mb_strlen($concepto))
+                . str_pad($dui, 9, ' ', STR_PAD_LEFT);
+        }
+        $enc = 'B' . self::BAC_CLIENTE . $numero . str_repeat(' ', 25) . $fecha
+            . str_pad((string) $total, 13, ' ', STR_PAD_LEFT) . str_pad((string) count($lineas), 5, ' ', STR_PAD_LEFT);
+
+        $tabla()->updateOrInsert($clave, [
+            'numero' => $num, 'fecha_pago' => Carbon::parse($v['fecha'])->toDateString(),
+            'total' => round($total / 100, 2), 'registros' => count($lineas),
+            'generado_por' => $request->user()?->email, 'updated_at' => now(), 'created_at' => $previa->created_at ?? now(),
+        ]);
+
+        $txt = mb_convert_encoding(implode("\r\n", array_merge([$enc], $lineas)) . "\r\n", 'ISO-8859-1', 'UTF-8');
+        $tipo = ['salarios' => 'SALARIOS', 'honorarios' => 'HONORARIOS', 'propinas' => 'PROPINA'][$datos['tipo']];
+        $meses = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
+        $nombre = "{$v['numero']}_PLANILLA {$tipo}_{$datos['quincena']}Q{$meses[$datos['mes'] - 1]}{$datos['anio']}.PRN";
+
+        return response($txt, 200, [
+            'Content-Type'        => 'text/plain; charset=ISO-8859-1',
+            'Content-Disposition' => 'attachment; filename="' . $nombre . '"',
+            'X-Archivo'           => rawurlencode($nombre),
+            'Access-Control-Expose-Headers' => 'X-Archivo',
+        ]);
     }
 
     // ─── Costo patronal ──────────────────────────────────────────────────────
