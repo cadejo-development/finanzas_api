@@ -189,7 +189,7 @@ class PropinaCalculatorService
         $emp = DB::connection('pgsql')
             ->table('empleados')
             ->where('id', $empleadoId)
-            ->select('fecha_ingreso', 'fecha_baja')
+            ->select('fecha_ingreso')
             ->first();
 
         $inicio = $desde->copy();
@@ -198,8 +198,8 @@ class PropinaCalculatorService
         // Salida registrada (despido, renuncia, abandono): cuenta hasta su último día
         $salida = $this->fechaSalida($empleadoId);
         // (una baja anterior a un reingreso no cuenta)
-        if ($salida && (empty($emp?->fecha_ingreso) || $salida >= substr((string) $emp->fecha_ingreso, 0, 10))
-            && (empty($emp?->fecha_baja) || $salida < $emp->fecha_baja)) {
+        // (empleados no tiene fecha_baja: la salida viene de desvinculaciones)
+        if ($salida && (empty($emp?->fecha_ingreso) || $salida >= substr((string) $emp->fecha_ingreso, 0, 10))) {
             $emp = (object) array_merge((array) $emp, ['fecha_baja' => $salida]);
         }
 
@@ -267,15 +267,11 @@ class PropinaCalculatorService
             ->join('cargos as c', 'c.id', '=', 'e.cargo_id')
             ->where('e.sucursal_id', $periodo->sucursal_id)
             ->where(fn($q) => $q
-                ->whereNull('e.fecha_baja')
-                ->orWhere('e.fecha_baja', '>=', $desde->toDateString())
-            )
-            ->where(fn($q) => $q
                 ->whereNull('e.fecha_ingreso')
                 ->orWhere('e.fecha_ingreso', '<=', $hasta->toDateString())
             )
             ->select('e.id as empleado_id', 'e.cargo_id', 'c.nombre as cargo_nombre',
-                     'e.fecha_ingreso', 'e.fecha_baja', 'e.activo')
+                     'e.fecha_ingreso', 'e.activo')
             ->get()
             // Inactivos: solo si salieron dentro o después del período (su última propina)
             ->filter(function ($e) use ($desde) {
