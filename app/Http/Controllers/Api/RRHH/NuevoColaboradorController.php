@@ -174,14 +174,14 @@ class NuevoColaboradorController extends RRHHBaseController
     // ─────────────────────────────────────────────────────────────────────────
     public function contratacionesMes(Request $request): JsonResponse
     {
+        // Contrataciones desde inicio de mes e ingresos programados (fecha futura)
         $inicio = now()->startOfMonth()->toDateString();
-        $fin    = now()->toDateString();
 
         $rows = DB::connection('pgsql')
             ->table('empleados as e')
             ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
             ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
-            ->whereBetween('e.fecha_ingreso', [$inicio, $fin])
+            ->where('e.fecha_ingreso', '>=', $inicio)
             ->where('e.activo', true)
             ->orderBy('e.fecha_ingreso', 'desc')
             ->orderBy('e.id', 'desc')
@@ -192,8 +192,17 @@ class NuevoColaboradorController extends RRHHBaseController
                 'c.nombre as cargo',
                 's.nombre as sucursal'
             )
-            ->limit(20)
+            ->limit(50)
             ->get();
+
+        // Estado del seguimiento en Ingresos de Personal
+        $ing = IngresoPersonal::whereIn('empleado_id', $rows->pluck('id')->all())
+            ->orderByDesc('id')->get(['id', 'empleado_id', 'confirmacion'])->unique('empleado_id')->keyBy('empleado_id');
+        $rows = $rows->map(function ($r) use ($ing) {
+            $r->ingreso_id   = $ing->get($r->id)?->id;
+            $r->confirmacion = $ing->get($r->id)?->confirmacion;
+            return $r;
+        });
 
         return response()->json(['success' => true, 'data' => $rows]);
     }
@@ -463,7 +472,9 @@ class NuevoColaboradorController extends RRHHBaseController
             }
 
             // ── 7. Ingreso de Personal + Período de Prueba ─────────────────
-            if ($esTemporal || $tienePeriodoPrueba) {
+            // Toda contratación queda como ingreso "pendiente" para darle seguimiento en
+            // Ingresos de Personal hasta que la jefatura confirme que se presentó.
+            {
                 $ingreso = IngresoPersonal::create([
                     'empleado_id'       => $empleadoId,
                     'registrado_por_id' => $request->user()?->id,

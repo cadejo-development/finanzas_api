@@ -25,7 +25,10 @@ class IngresoPersonalController extends RRHHBaseController
     {
         $query = IngresoPersonal::with('periodoPrueba')->orderByDesc('fecha_ingreso');
 
-        if (!$this->esAdminRrhh()) {
+        // Personal de RRHH (admin, analistas, técnico de planillas) da seguimiento a todos los ingresos
+        $esRrhh = $this->esAdminRrhh() || $this->esAnalistaRrhh()
+            || $this->getEffectiveUser()->hasRole('tecnico_planillas', self::RRHH_SYSTEM_ID);
+        if (!$esRrhh) {
             $ids = $this->getSubordinadosIds();
             $query->whereIn('empleado_id', $ids);
         }
@@ -259,8 +262,10 @@ class IngresoPersonalController extends RRHHBaseController
                         \Carbon\Carbon::parse($periodo->fecha_inicio),
                         \Carbon\Carbon::parse($periodo->fecha_fin_estimada)
                     );
+                    // Contrato por servicios profesionales solo para quien entra en período de prueba;
+                    // indefinidos sin prueba y temporales ya tienen su contrato desde la contratación.
+                    $contratoPS = $this->autoGenerarContratoPS($ingreso);
                 }
-                $contratoPS = $this->autoGenerarContratoPS($ingreso);
             }
 
             $ingreso->load('periodoPrueba');
