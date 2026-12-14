@@ -23,13 +23,9 @@ return Application::configure(basePath: dirname(__DIR__))
             'role'       => \App\Http\Middleware\CheckRole::class,
             'permission' => \App\Http\Middleware\CheckPermission::class,
             'view-as'    => \App\Http\Middleware\ViewAsMiddleware::class,
+            // Sobrescribir alias 'auth' para que redirectTo() nunca llame route('login')
+            'auth'       => \App\Http\Middleware\Authenticate::class,
         ]);
-
-        // Usar nuestro Authenticate que nunca llama route('login')
-        $middleware->replace(
-            \Illuminate\Auth\Middleware\Authenticate::class,
-            \App\Http\Middleware\Authenticate::class,
-        );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // Rutas API sin token → 401 JSON (evita redirect a route('login') que no existe)
