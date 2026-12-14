@@ -251,6 +251,9 @@ class NuevoColaboradorController extends RRHHBaseController
                 'nombre_conyuge'        => 'nullable|string|max:150',
                 // Documentos
                 'dui_numero'            => 'nullable|string|max:60',
+                // Datos del DUI que usa el contrato
+                'dui_lugar_exp'         => 'nullable|string|max:150',
+                'dui_fecha_exp'         => 'nullable|date|before_or_equal:today',
                 'nit_numero'            => 'nullable|string|max:60',
                 'isss_numero'           => 'nullable|string|max:60',
                 'afp_entidad'           => 'nullable|string|max:60',
@@ -310,7 +313,11 @@ class NuevoColaboradorController extends RRHHBaseController
                 if (empty($data['isss_numero'])) $errores['isss_numero'] = ['El número de ISSS es requerido.'];
                 if (empty($data['afp_entidad']))  $errores['afp_entidad'] = ['Selecciona la institución AFP.'];
                 if (empty($data['afp_numero']))   $errores['afp_numero']  = ['El número de cuenta AFP es requerido.'];
-                // Su contrato definitivo se genera de inmediato: generales completas
+                // Su contrato definitivo se genera de inmediato: datos del DUI y generales completas
+                if (!empty($data['dui_numero'])) {
+                    if (empty(trim((string) ($data['dui_lugar_exp'] ?? '')))) $errores['dui_lugar_exp'] = ['El lugar de expedición del DUI es requerido.'];
+                    if (empty($data['dui_fecha_exp'])) $errores['dui_fecha_exp'] = ['La fecha de expedición del DUI es requerida.'];
+                }
                 $generales = [
                     'fecha_nacimiento' => 'La fecha de nacimiento es requerida.',
                     'genero'           => 'Selecciona el género.',
@@ -439,7 +446,8 @@ class NuevoColaboradorController extends RRHHBaseController
 
             // ── 5. Documentos ──────────────────────────────────────────────
             $docs = [
-                ['tipo' => 'dui',  'numero' => $data['dui_numero']  ?? null, 'entidad' => null],
+                ['tipo' => 'dui',  'numero' => $data['dui_numero']  ?? null, 'entidad' => null,
+                 'lugar_exp_texto' => $data['dui_lugar_exp'] ?? null, 'fecha_emision' => $data['dui_fecha_exp'] ?? null],
                 ['tipo' => 'nit',  'numero' => $data['nit_numero']  ?? null, 'entidad' => null],
                 ['tipo' => 'isss', 'numero' => $data['isss_numero'] ?? null, 'entidad' => null],
                 ['tipo' => 'afp',  'numero' => $data['afp_numero']  ?? null, 'entidad' => $data['afp_entidad'] ?? null],
@@ -451,6 +459,8 @@ class NuevoColaboradorController extends RRHHBaseController
                         'tipo'            => $doc['tipo'],
                         'numero'          => $doc['numero'],
                         'entidad_emisora' => $doc['entidad'],
+                        'lugar_exp_texto' => $doc['lugar_exp_texto'] ?? null,
+                        'fecha_emision'   => $doc['fecha_emision'] ?? null,
                     ]);
                 }
             }
