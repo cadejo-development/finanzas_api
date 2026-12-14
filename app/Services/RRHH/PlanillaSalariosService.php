@@ -629,6 +629,26 @@ class PlanillaSalariosService
 
         $empleados = $query->get()->map(fn ($r) => (array) $r)->all();
 
+        // Bajas vigentes ANTES del período: no entran aunque aún figuren activos (su última
+        // planilla ya pasó). Si reingresó después de esa baja, sí entra.
+        if (!empty($empleados)) {
+            $ultimaBaja = DB::connection('rrhh')->table('desvinculaciones')
+                ->whereIn('empleado_id', array_map(fn ($e) => (string) $e['id'], $empleados))
+                ->where(function ($q) {
+                    $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
+                })
+                ->groupBy('empleado_id')
+                ->selectRaw('empleado_id, MAX(fecha_efectiva) AS f')
+                ->pluck('f', 'empleado_id');
+            $empleados = array_values(array_filter($empleados, function ($e) use ($ultimaBaja, $fechaInicioStr) {
+                $baja = $ultimaBaja[(string) $e['id']] ?? null;
+                if (!$baja) return true;
+                $baja = substr((string) $baja, 0, 10);
+                if ($baja >= $fechaInicioStr) return true;                       // sale en o después del período
+                return !empty($e['fecha_ingreso']) && $e['fecha_ingreso'] > $baja; // reingreso posterior
+            }));
+        }
+
         $excluidosPrueba = [];
         if ($tipoPlanilla !== 'honorarios') {
             [$empleados, $excluidosPrueba] = $this->aplicarInicioSalarios($empleados, $fechaInicio, $fechaFin);

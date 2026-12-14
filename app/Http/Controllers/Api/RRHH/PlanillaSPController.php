@@ -589,7 +589,8 @@ class PlanillaSPController extends RRHHBaseController
                     ->table('empleados as e')
                     ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
                     ->whereIn('e.id', $honorariosIds)
-                    ->where('e.activo', true)
+                    // Activos, o dados de baja dentro de la quincena (es su última planilla)
+                    ->where(fn ($q) => $q->where('e.activo', true)->orWhereIn('e.id', $this->salieronEnPeriodo($fechaInicioQ, $fechaFinQ)))
                     ->where('e.estado_contrato', '!=', 'suspendido')
                     ->when($planilla->sucursal_id, fn($q) => $q->where('e.sucursal_id', $planilla->sucursal_id))
                     ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'e.fecha_ingreso', 'c.nombre as cargo_nombre')
@@ -868,7 +869,8 @@ class PlanillaSPController extends RRHHBaseController
                 ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
                 ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
                 ->whereIn('e.id', $honorariosIds)
-                ->where('e.activo', true)
+                // Activos, o dados de baja dentro de la quincena (es su última planilla)
+                ->where(fn ($q) => $q->where('e.activo', true)->orWhereIn('e.id', $this->salieronEnPeriodo($fechaInicioQ, $fechaFinQ)))
                 ->where('e.estado_contrato', '!=', 'suspendido')
                 ->whereNotIn('e.id', $yaPresentes)
                 ->select('e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'e.fecha_ingreso', 'c.nombre as cargo_nombre')
@@ -1211,5 +1213,16 @@ class PlanillaSPController extends RRHHBaseController
             $map[$inc->empleado_id] = ($map[$inc->empleado_id] ?? 0) + $dias;
         }
         return $map;
+    }
+
+    /** Empleados con baja vigente (despido, renuncia, abandono) cuya fecha efectiva cae en el período. */
+    private function salieronEnPeriodo(string $desde, string $hasta): array
+    {
+        return DB::connection('rrhh')->table('desvinculaciones')
+            ->whereBetween('fecha_efectiva', [$desde, $hasta])
+            ->where(function ($q) {
+                $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
+            })
+            ->pluck('empleado_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
     }
 }

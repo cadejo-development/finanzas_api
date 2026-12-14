@@ -195,6 +195,14 @@ class PropinaCalculatorService
         $inicio = $desde->copy();
         $fin    = $hasta->copy();
 
+        // Salida registrada (despido, renuncia, abandono): cuenta hasta su último día
+        $salida = $this->fechaSalida($empleadoId);
+        // (una baja anterior a un reingreso no cuenta)
+        if ($salida && (empty($emp?->fecha_ingreso) || $salida >= substr((string) $emp->fecha_ingreso, 0, 10))
+            && (empty($emp?->fecha_baja) || $salida < $emp->fecha_baja)) {
+            $emp = (object) array_merge((array) $emp, ['fecha_baja' => $salida]);
+        }
+
         if ($emp) {
             if ($emp->fecha_ingreso) {
                 $fi = Carbon::parse($emp->fecha_ingreso);
@@ -267,8 +275,15 @@ class PropinaCalculatorService
                 ->orWhere('e.fecha_ingreso', '<=', $hasta->toDateString())
             )
             ->select('e.id as empleado_id', 'e.cargo_id', 'c.nombre as cargo_nombre',
-                     'e.fecha_ingreso', 'e.fecha_baja')
-            ->get();
+                     'e.fecha_ingreso', 'e.fecha_baja', 'e.activo')
+            ->get()
+            // Inactivos: solo si salieron dentro o después del período (su última propina)
+            ->filter(function ($e) use ($desde) {
+                if ($e->activo) return true;
+                $salida = $this->fechaSalida((int) $e->empleado_id);
+                return $salida !== null && $salida >= $desde->toDateString();
+            })
+            ->values();
 
         // Calcular puntos totales
         $puntosTotal = 0.0;
@@ -424,5 +439,19 @@ class PropinaCalculatorService
         });
 
         return $integrados;
+    }
+
+    /** Fecha efectiva de la baja vigente del empleado (despido, renuncia, abandono), o null. */
+    private function fechaSalida(int $empleadoId): ?string
+    {
+        static $cache = [];
+        if (array_key_exists($empleadoId, $cache)) return $cache[$empleadoId];
+        $f = DB::connection('rrhh')->table('desvinculaciones')
+            ->where('empleado_id', (string) $empleadoId)
+            ->where(function ($q) {
+                $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
+            })
+            ->max('fecha_efectiva');
+        return $cache[$empleadoId] = $f ? substr((string) $f, 0, 10) : null;
     }
 }
