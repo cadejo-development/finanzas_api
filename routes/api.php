@@ -1009,6 +1009,22 @@ Route::prefix('compras/admin')->middleware(['auth:sanctum', 'role:admin_compras,
 });
 
 // ─── RRHH Admin — Departamentos (portal_admin, rrhh_admin, rrhh_analista, rrhh_analista_jr) ────
+// ── Contratación (Nuevo Colaborador): RRHH admin, analistas y técnico de planillas.
+//    Los datos se registran antes del primer día; el ingreso queda "pendiente" hasta que la jefatura confirma que se presentó.
+Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,rrhh_analista,rrhh_analista_jr,tecnico_planillas'])->group(function () {
+    Route::get('sucursales',                                 [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'sucursales']);
+    Route::get('tipos-contrato',                             [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'tiposContrato']);
+    Route::get('tipos-planilla',                             [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'tiposPlanilla']);
+    Route::get('departamentos-select',                       [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'departamentosSelect']);
+    Route::get('cargos',                                     [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'cargos']);
+    Route::get('check-codigo',                               [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'checkCodigo']);
+    Route::get('siguiente-codigo',                           [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'siguienteCodigo']);
+    Route::get('plazas-disponibles',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'plazasDisponibles']);
+    Route::get('contrataciones-mes',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'contratacionesMes']);
+    Route::post('nuevo-colaborador',                       [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'store'])
+        ->middleware('role:rrhh_admin,rrhh_analista,rrhh_analista_jr,tecnico_planillas');
+});
+
 Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,rrhh_analista,rrhh_analista_jr'])->group(function () {
     Route::get('view-as/{identifier}',                       [\App\Http\Controllers\Api\RRHH\ViewAsController::class, 'lookup']);
     Route::get('departamentos',                              [DepartamentosController::class, 'index']);
@@ -1021,16 +1037,6 @@ Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh
     Route::patch('departamentos/{id}/jefe/{empId}',          [DepartamentosController::class, 'asignarJefe']);
     Route::delete('departamentos/{id}/jefe',                 [DepartamentosController::class, 'quitarJefe']);
     Route::get('empleados',                                  [DepartamentosController::class, 'todosEmpleados']);
-    Route::get('sucursales',                                 [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'sucursales']);
-    Route::get('tipos-contrato',                             [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'tiposContrato']);
-    Route::get('tipos-planilla',                             [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'tiposPlanilla']);
-    Route::get('departamentos-select',                       [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'departamentosSelect']);
-    Route::get('cargos',                                     [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'cargos']);
-    Route::get('check-codigo',                               [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'checkCodigo']);
-    Route::get('siguiente-codigo',                           [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'siguienteCodigo']);
-    Route::get('plazas-disponibles',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'plazasDisponibles']);
-    Route::get('contrataciones-mes',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'contratacionesMes']);
-    Route::post('nuevo-colaborador', [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'store'])->middleware('role:rrhh_admin');
     Route::get('empleados/inactivos',                        [DepartamentosController::class, 'empleadosInactivos']);
     // ── Beneficiarios (personas con código BRILO que no son empleados) ──
     Route::get('beneficiarios',                 [\App\Http\Controllers\Api\RRHH\BeneficiariosController::class, 'index']);
