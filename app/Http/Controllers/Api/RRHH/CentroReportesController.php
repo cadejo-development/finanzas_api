@@ -210,10 +210,12 @@ class CentroReportesController extends Controller
 
         // Propinas de quien ya se retiró antes del día de pago: van en el cheque de su liquidación
         $enLiquidacion = collect();
-        if ($tipo === 'propinas' && $ids) {
+        // Salarios/honorarios: quien renunció o abandonó cobra con el cheque del finiquito (entrevista de salida)
+        if ($ids) {
             $diaPago = $q === 1 ? Carbon::create($anio, $mes, 15) : Carbon::create($anio, $mes, 1)->endOfMonth()->startOfDay();
             $ingresos = DB::connection('pgsql')->table('empleados')->whereIn('id', $ids)->pluck('fecha_ingreso', 'id');
             $enLiquidacion = DB::connection('rrhh')->table('desvinculaciones')->whereIn('empleado_id', $ids)
+                ->when($tipo !== 'propinas', fn ($w) => $w->whereIn('tipo', ['renuncia', 'abandono']))
                 ->where(fn ($w) => $w->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']))
                 ->groupBy('empleado_id')->selectRaw('empleado_id, MAX(fecha_efectiva) AS salida')->pluck('salida', 'empleado_id')
                 ->filter(fn ($salida, $id) => Carbon::parse($salida)->lessThan($diaPago)
@@ -238,7 +240,7 @@ class CentroReportesController extends Controller
                 'tipo_cuenta'   => $cta->tipo_cuenta ?? '',
                 'numero_cuenta' => $cta->numero_cuenta ?? '',
                 'liquido'       => $liq,
-                'observacion'   => $esLiq ? 'Retirado: va en el cheque del finiquito' : ((!$esCheque && !$cta) ? 'Sin cuenta bancaria: registrar cuenta o marcar cheque' : ''),
+                'observacion'   => $esLiq ? 'Retirado: se paga con el cheque del finiquito' : ((!$esCheque && !$cta) ? 'Sin cuenta bancaria: registrar cuenta o marcar cheque' : ''),
             ];
         }
         $filas = $this->conEmpleado($filas)

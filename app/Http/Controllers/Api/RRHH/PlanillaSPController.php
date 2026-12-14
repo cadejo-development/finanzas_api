@@ -272,6 +272,8 @@ class PlanillaSPController extends RRHHBaseController
 
                     $diasPeriodo     = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
 
+                    if ($diasPeriodo <= 0) continue; // salió antes de trabajar en esta quincena
+
                     // Descontar permisos e incapacidades
                     $diasPermiso      = min($diasPermisoMap[$ing->empleado_id] ?? 0, $diasPeriodo);
                     $diasIncapacidad  = min($diasIncapacidadMap[$ing->empleado_id] ?? 0, $diasPeriodo - $diasPermiso);
@@ -639,6 +641,8 @@ class PlanillaSPController extends RRHHBaseController
 
                     $diasPeriodo = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
 
+                    if ($diasPeriodo <= 0) continue; // salió antes de trabajar en esta quincena
+
                     if ($diasPeriodo < $diasQ) {
                         $descServ .= " — {$diasPeriodo} días en período";
                     }
@@ -706,6 +710,16 @@ class PlanillaSPController extends RRHHBaseController
 
                 $ingresos = $queryIng->get();
 
+                // No cargar a quien salió (renuncia, despido o abandono) antes de iniciar la quincena
+                if ($ingresos->isNotEmpty()) {
+                    $salieronAntesR = DB::connection('rrhh')->table('desvinculaciones')
+                        ->whereIn('empleado_id', $ingresos->pluck('empleado_id')->map(fn ($v) => (string) $v)->all())
+                        ->where(fn ($w) => $w->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']))
+                        ->where('fecha_efectiva', '<', $fechaInicioQ)
+                        ->pluck('empleado_id')->map(fn ($v) => (int) $v)->all();
+                    $ingresos = $ingresos->reject(fn ($i) => in_array((int) $i->empleado_id, $salieronAntesR, true))->values();
+                }
+
                 if ($ingresos->isNotEmpty()) {
                     $empIdsIng = $ingresos->pluck('empleado_id')->unique()->values()->all();
 
@@ -758,6 +772,8 @@ class PlanillaSPController extends RRHHBaseController
                         }
 
                         $diasPeriodo     = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
+
+                        if ($diasPeriodo <= 0) continue; // salió antes de trabajar en esta quincena
                         $diasPermiso     = min($diasPermisoMap[$ing->empleado_id] ?? 0, $diasPeriodo);
                         $diasIncapacidad = min($diasIncapacidadMap[$ing->empleado_id] ?? 0, $diasPeriodo - $diasPermiso);
                         $diasTrabajados  = max(0, $diasPeriodo - $diasPermiso - $diasIncapacidad);
