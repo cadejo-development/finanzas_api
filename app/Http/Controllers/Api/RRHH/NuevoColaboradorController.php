@@ -593,6 +593,22 @@ class NuevoColaboradorController extends RRHHBaseController
                     DB::connection('pgsql')->table('empleados')
                         ->where('id', $empleadoId)
                         ->update(['user_id' => $userExistente->id, 'updated_at' => $ahora]);
+
+                    // Reingreso: la cuenta quedó inactiva con la baja → reactivarla con contraseña temporal
+                    if (!$userExistente->activo) {
+                        DB::connection('pgsql')->table('users')->where('id', $userExistente->id)->update([
+                            'activo'                => true,
+                            'password'              => Hash::make($defaultPassword),
+                            'force_password_change' => true,
+                            'aud_usuario'           => 'nuevo_colaborador:reingreso',
+                            'updated_at'            => $ahora,
+                        ]);
+                        DB::connection('pgsql')->table('role_user')->insertOrIgnore([
+                            'user_id' => $userExistente->id, 'role_id' => 24, 'created_at' => $ahora, 'updated_at' => $ahora,
+                        ]);
+                        $cuentaCreada   = true;
+                        $bienvenidaMail = compact('nombre', 'emailLower', 'defaultPassword');
+                    }
                 } else {
                     $userId = DB::connection('pgsql')->table('users')->insertGetId([
                         'name'                  => $nombre,

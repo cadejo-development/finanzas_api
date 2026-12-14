@@ -38,10 +38,25 @@ class InactivarEmpleadosDesvinculados extends Command
         }
     }
 
+    /** Regla: ningún empleado dado de baja puede mantener su usuario del portal activo. */
+    private function barridoUsuariosDeBajas(bool $dryRun): void
+    {
+        $svc = app(\App\Services\RRHH\AccesoUsuarioService::class);
+        $ids = $svc->pendientesDeDesactivar();
+        if (empty($ids)) return;
+        $this->line('Usuarios de bajas aún activos: ' . count($ids));
+        if ($dryRun) return;
+        foreach ($ids as $id) {
+            if ($svc->desactivarPorBaja($id, 'sistema:inactivar-desvinculados')) $this->line("  Usuario desactivado (empleado #{$id})");
+        }
+    }
+
     public function handle(): int
     {
         $hoy    = now()->toDateString();
         $dryRun = $this->option('dry-run');
+
+        $this->barridoUsuariosDeBajas($dryRun);
 
         // Primero: IDs de empleados que aún están activos (conexión core pgsql)
         // Se convierten a string porque empleado_id en desvinculaciones es text
@@ -103,6 +118,9 @@ class InactivarEmpleadosDesvinculados extends Command
                 // Inactivar en ambas bases
                 DB::connection('pgsql')->table('empleados')->where('id', $dv->empleado_id)->update($update);
                 DB::connection('rrhh')->table('empleados')->where('id', $dv->empleado_id)->update($update);
+
+                // Desactivar su usuario del portal y cerrar sus sesiones
+                app(\App\Services\RRHH\AccesoUsuarioService::class)->desactivarPorBaja((int) $dv->empleado_id, 'sistema:inactivar-desvinculados');
 
                 // Liberar la plaza si ningún otro activo la ocupa
                 if ($empleado?->plaza_id) {

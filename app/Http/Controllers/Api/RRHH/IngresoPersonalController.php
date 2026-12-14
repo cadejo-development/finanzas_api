@@ -217,6 +217,8 @@ class IngresoPersonalController extends RRHHBaseController
                             'no_show'
                         );
                     }
+                    // Sin acceso al portal: desactivar usuario y cerrar sesiones
+                    app(\App\Services\RRHH\AccesoUsuarioService::class)->desactivarPorBaja((int) $ingreso->empleado_id, Auth::user()->email . ':no_show');
                     $empNoShow?->update([
                         'activo'      => false,
                         'plaza_id'    => null,
