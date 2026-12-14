@@ -819,33 +819,44 @@ class MermaBarrilController extends Controller
                 }
             }
 
+            $explicadaOz = $ventasOz + $cocinaOz + $otrosOz + $mfOz;
+
             return [
-                'inv_id'      => $inv->id,
-                'sucursal_id' => $inv->sucursal_id,
-                'fecha'       => is_string($inv->fecha) ? $inv->fecha : (string)$inv->fecha,
-                'fisico_oz'   => round($fisicoOz, 1),
-                'ventas_oz'   => round($ventasOz, 1),
-                'cocina_oz'   => round($cocinaOz, 1),
-                'otros_oz'    => round($otrosOz, 1),
-                'mfisica_oz'  => round($mfOz, 1),
-                'neta_oz'     => round($netaOz, 1),
-                'pct'         => $pct,
-                'dur_minutos' => $durMinutos,
+                'inv_id'       => $inv->id,
+                'sucursal_id'  => $inv->sucursal_id,
+                'fecha'        => is_string($inv->fecha) ? $inv->fecha : (string)$inv->fecha,
+                'fisico_oz'    => round($fisicoOz, 1),
+                'consumo_oz'   => round($consumoOz, 1),
+                'ventas_oz'    => round($ventasOz, 1),
+                'cocina_oz'    => round($cocinaOz, 1),
+                'otros_oz'     => round($otrosOz, 1),
+                'mfisica_oz'   => round($mfOz, 1),
+                'explicada_oz' => round($explicadaOz - $ventasOz, 1), // cocina+otros+mfisica
+                'neta_oz'      => round($netaOz, 1),
+                'pct'          => $pct,
+                'dur_minutos'  => $durMinutos,
             ];
         });
 
         // ── Por sucursal ─────────────────────────────────────────────────
         $porSucursal = $rows->groupBy('sucursal_id')->map(function ($diasSuc, $sucId) use ($sucursalesNombres) {
-            $pctProm = round($diasSuc->avg('pct'), 2);
-            $peor    = $diasSuc->sortByDesc('pct')->first();
+            $totalConsumo = (float)$diasSuc->sum('consumo_oz');
+            $totalNeta    = (float)$diasSuc->sum('neta_oz');
+            $pctProm      = $totalConsumo > 0 ? round($totalNeta / $totalConsumo * 100, 2) : 0;
+            $peor         = $diasSuc->sortByDesc('pct')->first();
             return [
                 'sucursal_id'  => $sucId,
                 'nombre'       => $sucursalesNombres[$sucId] ?? "Sucursal $sucId",
                 'dias'         => $diasSuc->count(),
                 'pct_promedio' => $pctProm,
                 'fisico_oz'    => round($diasSuc->sum('fisico_oz'), 1),
+                'consumo_oz'   => round($totalConsumo, 1),
                 'ventas_oz'    => round($diasSuc->sum('ventas_oz'), 1),
-                'neta_oz'      => round($diasSuc->sum('neta_oz'), 1),
+                'cocina_oz'    => round($diasSuc->sum('cocina_oz'), 1),
+                'otros_oz'     => round($diasSuc->sum('otros_oz'), 1),
+                'mfisica_oz'   => round($diasSuc->sum('mfisica_oz'), 1),
+                'explicada_oz' => round($diasSuc->sum('explicada_oz'), 1),
+                'neta_oz'      => round($totalNeta, 1),
                 'peor_dia'     => $peor ? ['fecha' => $peor['fecha'], 'pct' => $peor['pct']] : null,
             ];
         })->sortBy('pct_promedio')->values();
@@ -862,8 +873,10 @@ class MermaBarrilController extends Controller
         })->sortBy('fecha')->values();
 
         // ── Global ───────────────────────────────────────────────────────
-        $totalDias = $rows->count();
-        $globalPct = $totalDias > 0 ? round($rows->avg('pct'), 2) : 0;
+        $totalDias       = $rows->count();
+        $globalConsumo   = (float)$rows->sum('consumo_oz');
+        $globalNeta      = (float)$rows->sum('neta_oz');
+        $globalPct       = $globalConsumo > 0 ? round($globalNeta / $globalConsumo * 100, 2) : 0;
         $mejor     = $porSucursal->first();
         $peorSuc   = $porSucursal->last();
 
@@ -878,7 +891,7 @@ class MermaBarrilController extends Controller
                  'pct' => $totalFisico > 0 ? round((float)$rows->sum('cocina_oz') / $totalFisico * 100, 2) : 0],
                 ['causa' => 'Otros usos',   'oz' => round((float)$rows->sum('otros_oz'), 1),
                  'pct' => $totalFisico > 0 ? round((float)$rows->sum('otros_oz') / $totalFisico * 100, 2) : 0],
-                ['causa' => 'Merma física', 'oz' => round((float)$rows->sum('mfisica_oz'), 1),
+                ['causa' => 'Merma de servicio', 'oz' => round((float)$rows->sum('mfisica_oz'), 1),
                  'pct' => $totalFisico > 0 ? round((float)$rows->sum('mfisica_oz') / $totalFisico * 100, 2) : 0],
             ])),
         ];
@@ -908,7 +921,9 @@ class MermaBarrilController extends Controller
                 'dow'          => $dow,
                 'nombre'       => $diasNombres[$dow] ?? "Día $dow",
                 'registros'    => $g->count(),
-                'pct_promedio' => round((float)$g->avg('pct'), 2),
+                'pct_promedio' => (float)$g->sum('consumo_oz') > 0
+                    ? round((float)$g->sum('neta_oz') / (float)$g->sum('consumo_oz') * 100, 2) : 0,
+                'consumo_oz'   => round((float)$g->sum('consumo_oz'), 1),
                 'neta_oz'      => round((float)$g->sum('neta_oz'), 1),
             ];
         })->sortBy('dow')->values();
@@ -962,8 +977,9 @@ class MermaBarrilController extends Controller
             $mfAnt       = (float)DB::connection('compras')->table('merma_fisica')
                 ->whereIn('inventario_id', $idsAnt)->sum('oz_calculado');
 
-            $netaAnt  = $fisicoAnt - $ventasAnt - $cocinaAnt - $otrosAnt - $mfAnt - $finalAnt;
-            $pctAnt   = $fisicoAnt > 0 ? round($netaAnt / $fisicoAnt * 100, 2) : 0;
+            $netaAnt    = $fisicoAnt - $ventasAnt - $cocinaAnt - $otrosAnt - $mfAnt - $finalAnt;
+            $consumoAnt = $fisicoAnt - $finalAnt;
+            $pctAnt     = $consumoAnt > 0 ? round($netaAnt / $consumoAnt * 100, 2) : 0;
 
             $vsAnterior = [
                 'desde'        => $antDesde,
