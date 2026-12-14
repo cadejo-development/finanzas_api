@@ -102,7 +102,7 @@ class BrewTastingController extends Controller
                 'pasteurizacion' => $request->pasteurizacion,
                 'almacenamiento' => $request->almacenamiento,
                 'fecha_cata'     => $request->fecha_cata,
-                'catador'        => Auth::user()?->name ?? $request->catador,
+                'catador'        => $request->catador ?? Auth::user()?->name,
                 'cuerpo'         => $request->cuerpo,
                 'co2'            => $request->co2,
                 'textura'        => $request->textura,
