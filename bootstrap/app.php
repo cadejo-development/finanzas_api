@@ -43,6 +43,9 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Capturar excepciones HTTP 500 y escribirlas en error_logs (Monitor de Errores)
         $exceptions->report(function (\Throwable $e) {
+            // AuthenticationException → 401 JSON vía render(); no es un error 500
+            if ($e instanceof \Illuminate\Auth\AuthenticationException) return false;
+
             try {
                 $request = request();
                 // Solo rutas API de RRHH; ignorar errores de consola (artisan)
