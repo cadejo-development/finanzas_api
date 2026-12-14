@@ -84,8 +84,8 @@ class AuthController extends Controller
             ? Sucursal::find($user->sucursal_id)?->nombre
             : null;
         $todasSucursalesIds = $user->todasSucursalesIds();
-        $todasSucursales    = Sucursal::whereIn('id', $todasSucursalesIds)->orderBy('nombre')->get()
-            ->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre]);
+        $todasSucursalesCol = Sucursal::whereIn('id', $todasSucursalesIds)->orderBy('nombre')->get();
+        $todasSucursales    = $todasSucursalesCol->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre, 'pais' => $s->pais]);
 
         // Empleado vinculado al usuario (necesario para el rol empleado en RRHH)
         $empRow = DB::connection('pgsql')
@@ -103,6 +103,7 @@ class AuthController extends Controller
         if (!$sucursalNombre && $sucursalIdEfectivo && $sucursalIdEfectivo !== $user->sucursal_id) {
             $sucursalNombre = Sucursal::find($sucursalIdEfectivo)?->nombre;
         }
+        $sucursalPais = $todasSucursalesCol->firstWhere('id', $sucursalIdEfectivo)?->pais ?? 'SV';
 
         // Para sistema=compras incluir sucursales de inventario (contador_inv / auditor_inv)
         $inventarioSucursales = null;
@@ -124,6 +125,7 @@ class AuthController extends Controller
             'activo'                => $user->activo,
             'sucursal_id'           => $sucursalIdEfectivo,
             'sucursal'              => $sucursalNombre,
+            'sucursal_pais'         => $sucursalPais,
             'sucursales_ids'        => $todasSucursalesIds,
             'sucursales'            => $todasSucursales,
             'roles'                 => $roles,
@@ -345,8 +347,8 @@ class AuthController extends Controller
             ? Sucursal::find($user->sucursal_id)?->nombre
             : null;
         $todasSucursalesIds = $user->todasSucursalesIds();
-        $todasSucursales    = Sucursal::whereIn('id', $todasSucursalesIds)->orderBy('nombre')->get()
-            ->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre]);
+        $todasSucursalesCol = Sucursal::whereIn('id', $todasSucursalesIds)->orderBy('nombre')->get();
+        $todasSucursales    = $todasSucursalesCol->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre, 'pais' => $s->pais]);
 
         $empRow = DB::connection('pgsql')
             ->table('empleados as e')
@@ -361,6 +363,7 @@ class AuthController extends Controller
         if (!$sucursalNombre && $sucursalIdEfectivo && $sucursalIdEfectivo !== $user->sucursal_id) {
             $sucursalNombre = Sucursal::find($sucursalIdEfectivo)?->nombre;
         }
+        $sucursalPais = $todasSucursalesCol->firstWhere('id', $sucursalIdEfectivo)?->pais ?? 'SV';
 
         // Para sistema=compras, incluir sucursales de inventario (contador_inv / auditor_inv)
         $inventarioSucursales = null;
@@ -382,6 +385,7 @@ class AuthController extends Controller
             'activo'          => $user->activo,
             'sucursal_id'     => $sucursalIdEfectivo,
             'sucursal'        => $sucursalNombre,
+            'sucursal_pais'   => $sucursalPais,
             'sucursales_ids'  => $todasSucursalesIds,
             'sucursales'      => $todasSucursales,
             'roles'           => $roles,

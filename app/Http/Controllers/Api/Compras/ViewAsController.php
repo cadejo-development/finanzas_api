@@ -80,8 +80,9 @@ class ViewAsController extends Controller
         $sucursalIdEfectivo = $user->sucursal_id ?? $empRow?->sucursal_id;
         $sucursalNombre    = $sucursalIdEfectivo ? Sucursal::find($sucursalIdEfectivo)?->nombre : null;
         $todasIds          = $user->todasSucursalesIds();
-        $todasSucursales   = Sucursal::whereIn('id', $todasIds)->orderBy('nombre')->get()
-            ->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre]);
+        $todasSucursalesCol = Sucursal::whereIn('id', $todasIds)->orderBy('nombre')->get();
+        $todasSucursales    = $todasSucursalesCol->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->nombre, 'pais' => $s->pais]);
+        $sucursalPais       = $todasSucursalesCol->firstWhere('id', $sucursalIdEfectivo)?->pais ?? 'SV';
 
         $inventarioSucursales = DB::table('inventario_sucursal_roles as isr')
             ->join('sucursales as s', 's.id', '=', 'isr.sucursal_id')
@@ -100,6 +101,7 @@ class ViewAsController extends Controller
                 'activo'               => $user->activo,
                 'sucursal_id'          => $sucursalIdEfectivo,
                 'sucursal'             => $sucursalNombre,
+                'sucursal_pais'        => $sucursalPais,
                 'sucursales_ids'       => $todasIds,
                 'sucursales'           => $todasSucursales,
                 'roles'                => $roles->values(),
