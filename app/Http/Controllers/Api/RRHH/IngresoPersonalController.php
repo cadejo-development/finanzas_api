@@ -279,7 +279,8 @@ class IngresoPersonalController extends RRHHBaseController
     /**
      * PATCH /api/rrhh/ingresos/{id}/periodo-prueba
      * Evalúa el período de prueba con puntaje de criterios.
-     * Si estado=aprobado, el puntaje debe ser >= 7. Genera contrato indefinido automáticamente.
+     * Si estado=aprobado, el puntaje debe ser >= 7. Notifica a RRHH la AP de contratación;
+     * el contrato definitivo lo elabora RRHH (no se genera automáticamente).
      */
     /**
      * PATCH /rrhh/periodos-prueba/empleado/{empleadoId}/inicio-salarios  {fecha|null, nota}
@@ -404,11 +405,10 @@ class IngresoPersonalController extends RRHHBaseController
                 }
             }
 
-            // Aprobado → generar contrato indefinido + transicionar a planilla salarios
+            // Aprobado → transicionar a planilla salarios. El contrato definitivo NO se genera aquí:
+            // lo elabora RRHH después de la aprobación y de la AP de contratación.
             $contratoIndefinido = null;
             if ($validated['estado'] === 'aprobado') {
-                $contratoIndefinido = $this->autoGenerarContratoIndefinido($ingreso);
-
                 if ($periodo->fecha_fin_estimada) {
                     // Último día de honorarios = día anterior al inicio del contrato indefinido
                     $this->transicionarASalarios(

@@ -132,6 +132,11 @@ class ContratoEmpleadoController extends RRHHBaseController
                 'notas'            => 'nullable|string|max:2000',
             ]);
 
+            // El contrato definitivo solo después de aprobado el período de prueba (AP de contratación)
+            if ($msg = $this->bloqueoContratoDefinitivo((int) $v['tipo_contrato_id'], $empleadoId)) {
+                return response()->json(['success' => false, 'message' => $msg], 422);
+            }
+
             // Auto-poblar funciones/horario desde el perfil del cargo si no se enviaron
             $v['funciones'] = $v['funciones'] ?: $emp->cargo_funciones;
             $v['horario']   = $v['horario']   ?: $emp->cargo_horario;
@@ -183,6 +188,11 @@ class ContratoEmpleadoController extends RRHHBaseController
                 'horario'          => 'nullable|string|max:200',
                 'notas'            => 'nullable|string|max:2000',
             ]);
+
+            // El contrato definitivo solo después de aprobado el período de prueba (AP de contratación)
+            if ($msg = $this->bloqueoContratoDefinitivo((int) $v['tipo_contrato_id'], (int) $ingreso->empleado_id)) {
+                return response()->json(['success' => false, 'message' => $msg], 422);
+            }
 
             // Auto-poblar funciones/horario desde el perfil del cargo del empleado si no se enviaron
             if (empty($v['funciones']) || empty($v['horario'])) {
@@ -494,5 +504,23 @@ class ContratoEmpleadoController extends RRHHBaseController
         }
 
         return (string) $n;
+    }
+    /**
+     * Contrato definitivo (indefinido) para quien estuvo en período de prueba: solo cuando la
+     * prueba fue aprobada (AP de contratación). Devuelve el mensaje de bloqueo o null.
+     */
+    private function bloqueoContratoDefinitivo(int $tipoContratoId, int $empleadoId): ?string
+    {
+        $tipo = DB::connection('rrhh')->table('tipos_contrato')->where('id', $tipoContratoId)->first();
+        $esDefinitivo = $tipo && !$tipo->es_periodo_prueba && $tipo->duracion_dias === null
+            && !str_starts_with((string) ($tipo->codigo ?? ''), 'TEMP');
+        if (!$esDefinitivo) return null;
+
+        $prueba = DB::connection('rrhh')->table('periodos_prueba')->where('empleado_id', $empleadoId)
+            ->orderByDesc('fecha_inicio')->orderByDesc('id')->first(['estado']);
+        if (!$prueba || $prueba->estado === 'aprobado') return null;
+
+        return 'El contrato definitivo se genera después de aprobado el período de prueba y la AP de contratación. '
+            . 'Estado actual del período de prueba: ' . str_replace('_', ' ', $prueba->estado) . '.';
     }
 }
