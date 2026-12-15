@@ -1029,6 +1029,8 @@ Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh
     Route::get('tipos-planilla',                             [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'tiposPlanilla']);
     Route::get('departamentos-select',                       [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'departamentosSelect']);
     Route::get('cargos',                                     [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'cargos']);
+    // Dirección propia: 'cargos' la reemplaza más abajo el catálogo de puestos (CargosController)
+    Route::get('cargos-catalogo',                            [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'cargos']);
     Route::get('check-codigo',                               [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'checkCodigo']);
     Route::get('siguiente-codigo',                           [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'siguienteCodigo']);
     Route::get('plazas-disponibles',                         [\App\Http\Controllers\Api\RRHH\NuevoColaboradorController::class, 'plazasDisponibles']);
