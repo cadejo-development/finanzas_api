@@ -72,18 +72,23 @@ class InactivarEmpleadosDesvinculados extends Command
             return 0;
         }
 
-        // Desvinculaciones cuya fecha efectiva ya llegó y el empleado aún está activo.
-        // Excluir las que están pendientes de aprobación (pendiente_gerencia_ops).
+        // Desvinculaciones cuya fecha efectiva ya llegó, el empleado aún está activo
+        // y la desvinculación fue aprobada explícitamente.
+        // Solo se toma la desvinculación más reciente por empleado para evitar que un
+        // registro antiguo aprobado inactive a alguien cuyo despido actual fue rechazado.
+        $subquery = DB::connection('rrhh')
+            ->table('desvinculaciones')
+            ->selectRaw('MAX(id) as max_id')
+            ->whereIn('empleado_id', $activosIds)
+            ->where('estado', 'aprobado')
+            ->groupBy('empleado_id');
+
         $pendientes = DB::connection('rrhh')
             ->table('desvinculaciones as dv')
             ->select('dv.id', 'dv.empleado_id', 'dv.tipo', 'dv.fecha_efectiva',
                      'dv.empleado_nombre')
+            ->joinSub($subquery, 'latest', 'dv.id', '=', 'latest.max_id')
             ->where('dv.fecha_efectiva', '<', $hoy) // fecha_efectiva = último día laborado: se inactiva al día siguiente
-            ->whereIn('dv.empleado_id', $activosIds)
-            ->where(function ($q) {
-                $q->whereNull('dv.estado')
-                  ->orWhereNotIn('dv.estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
-            })
             ->get();
 
         if (!$dryRun) $this->barridoInactivosConPlaza();
