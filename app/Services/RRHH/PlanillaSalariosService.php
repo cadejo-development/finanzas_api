@@ -387,6 +387,16 @@ class PlanillaSalariosService
 
         $asuetos = $this->getAsuetosEnRango($prevInicio, $prevFin);
 
+        // Solo faltas dentro del período en que la persona estaba contratada:
+        // nada antes de su ingreso ni después de su último día (renuncia, despido, abandono).
+        $rangos = $this->rangosContratados($empIds, $fechaInicio, $fechaFin);
+        $ausencias = $this->faltasEnRango($this->sinDiasIncapacitados($this->getAusencias($empIds, $fechaInicio, $fechaFin)
+            ->concat($this->getFaltasPendientes('ausencia', $empIds, $anio, $mes, $quincena, $fechaInicio))),
+            $rangos, fn($a) => (int) $a->empleado_id);
+        $suspensiones = $this->faltasEnRango($this->getSuspensiones($empIds, $fechaInicio, $fechaFin)
+            ->concat($this->getFaltasPendientes('suspension', $empIds, $anio, $mes, $quincena, $fechaInicio)),
+            $rangos, fn($s) => (int) ($s->amonestacion?->empleado_id ?? $s->empleado_id ?? 0));
+
         return [
             'diasQuincena'      => PlanillaCalculatorService::DIAS_QUINCENA,
             'permisos'          => $this->getPermisos($empIds, $fechaInicio, $fechaFin),
@@ -395,10 +405,8 @@ class PlanillaSalariosService
             // Incluye las ausencias/suspensiones de quincenas anteriores que se marcaron después de
             // aprobar esa planilla (p. ej. el 15): quedan pendientes y se descuentan en ésta.
             // La incapacidad prevalece sobre la falta: no se descuenta una ausencia en un día incapacitado.
-            'ausencias'         => $this->sinDiasIncapacitados($this->getAusencias($empIds, $fechaInicio, $fechaFin)
-                                       ->concat($this->getFaltasPendientes('ausencia', $empIds, $anio, $mes, $quincena, $fechaInicio))),
-            'suspensiones'      => $this->getSuspensiones($empIds, $fechaInicio, $fechaFin)
-                                       ->concat($this->getFaltasPendientes('suspension', $empIds, $anio, $mes, $quincena, $fechaInicio)),
+            'ausencias'         => $ausencias,
+            'suspensiones'      => $suspensiones,
             // Semanas cuyo séptimo ya se cobró en otra planilla (semana partida entre quincenas)
             'septimosAplicados' => $this->getSeptimosAplicados($empIds, $anio, $mes, $quincena, $fechaInicio),
             'asuetos'           => $asuetos,
@@ -1128,6 +1136,47 @@ class PlanillaSalariosService
     }
 
     /** Lunes (Y-m-d) de cada semana distinta con al menos una ausencia injustificada. */
+    /**
+     * Rango contratado de cada empleado dentro de la quincena: [desde, hasta] (Y-m-d).
+     * desde = fecha de ingreso si cae dentro; hasta = último día laborado de una desvinculación aprobada.
+     */
+    public function rangosContratados(array $empIds, Carbon $fechaInicio, Carbon $fechaFin): array
+    {
+        if (empty($empIds)) return [];
+        $ini = $fechaInicio->toDateString();
+        $fin = $fechaFin->toDateString();
+        $r = [];
+        $ing = DB::connection('pgsql')->table('empleados')->whereIn('id', $empIds)->pluck('fecha_ingreso', 'id');
+        foreach ($empIds as $id) {
+            $fi = $ing[$id] ?? null;
+            $r[(int) $id] = [$fi && substr((string) $fi, 0, 10) > $ini ? substr((string) $fi, 0, 10) : $ini, $fin];
+        }
+        try {
+            DB::connection('rrhh')->table('desvinculaciones')
+                ->whereIn('empleado_id', $empIds)->where('estado', 'aprobado')
+                ->whereBetween('fecha_efectiva', [$ini, $fin])
+                ->get(['empleado_id', 'fecha_efectiva'])
+                ->each(function ($d) use (&$r) {
+                    $u = substr((string) $d->fecha_efectiva, 0, 10);
+                    $id = (int) $d->empleado_id;
+                    if (isset($r[$id]) && $u < $r[$id][1]) $r[$id][1] = $u;
+                });
+        } catch (\Throwable) {}
+        return $r;
+    }
+
+    /** Quita faltas fuera del rango contratado (las pendientes de quincenas anteriores se respetan). */
+    public function faltasEnRango(\Illuminate\Support\Collection $faltas, array $rangos, callable $empDe): \Illuminate\Support\Collection
+    {
+        return $faltas->filter(function ($f) use ($rangos, $empDe) {
+            if (!empty($f->pendiente_anterior)) return true;
+            $rg = $rangos[$empDe($f)] ?? null;
+            if (!$rg || empty($f->fecha)) return true;
+            $d = Carbon::parse($f->fecha)->toDateString();
+            return $d >= $rg[0] && $d <= $rg[1];
+        })->values();
+    }
+
     public static function semanasConAusencia($ausencias): array
     {
         $sem = [];
@@ -1600,6 +1649,12 @@ class PlanillaSalariosService
         }
 
         // Las vacaciones NO descuentan del salario proporcional (Art. 177 CT-SV).
+
+        // Solo faltas entre el inicio efectivo y el último día (las pendientes anteriores sí cuentan)
+        $dentro = fn($f) => !empty($f->pendiente_anterior) || empty($f->fecha)
+            || (Carbon::parse($f->fecha)->toDateString() >= $desde->toDateString() && Carbon::parse($f->fecha)->toDateString() <= $hasta->toDateString());
+        $ausencias    = $ausencias->filter($dentro);
+        $suspensiones = $suspensiones->filter($dentro);
 
         foreach ($ausencias->where('empleado_id', $eid) as $a) {
             $total += 1;
