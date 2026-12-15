@@ -245,9 +245,12 @@ class PlanillaSPController extends RRHHBaseController
             try {
                 // Solo eliminar líneas de nuevo ingreso previas para recalcular
                 // sin afectar las líneas de honorarios regulares cargadas via cargarHonorarios
-                if (!empty($empIdsIngreso)) {
+                // Solo las de quienes se vuelven a agregar: a quien ya no califica (p. ej. dado de baja)
+                // no se le borra la línea que ya tenía.
+                $aReagregar = array_values(array_intersect($empIdsIngreso, $ingresos->pluck('empleado_id')->all()));
+                if (!empty($aReagregar)) {
                     PlanillaSPLinea::where('planilla_sp_id', $id)
-                        ->whereIn('empleado_id', $empIdsIngreso)
+                        ->whereIn('empleado_id', $aReagregar)
                         ->delete();
                 }
 
@@ -394,6 +397,10 @@ class PlanillaSPController extends RRHHBaseController
                 return response()->json(['success' => false, 'message' => 'Solo se pueden agregar líneas a planillas SP en borrador.'], 422);
             }
 
+            if ($request->filled('empleado_id')) {
+                return $this->storeLineaEmpleado($planilla, $request);
+            }
+
             $validated = $request->validate([
                 'nombre'              => 'required|string|max:150',
                 'nit'                 => 'nullable|string|max:20',
@@ -428,6 +435,73 @@ class PlanillaSPController extends RRHHBaseController
 
             return response()->json(['success' => true, 'data' => $linea], 201);
         });
+    }
+
+    /**
+     * Agrega a un empleado del portal (activo o dado de baja) con sus días y horas,
+     * calculado con su salario base. Para casos que la carga automática no trae.
+     */
+    private function storeLineaEmpleado(PlanillaSP $planilla, Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'empleado_id'     => 'required|integer',
+            'dias_trabajados' => 'required|numeric|min:0|max:31',
+            'hrs_ext_diurnas' => 'nullable|numeric|min:0',
+            'hrs_nocturnas'   => 'nullable|numeric|min:0',
+            'hrs_feriadas'    => 'nullable|numeric|min:0',
+            'notas'           => 'nullable|string',
+        ]);
+
+        if (PlanillaSPLinea::where('planilla_sp_id', $planilla->id)->where('empleado_id', $v['empleado_id'])->exists()) {
+            return response()->json(['success' => false, 'message' => 'El empleado ya está en esta planilla.'], 422);
+        }
+
+        $emp = DB::connection('pgsql')->table('empleados as e')
+            ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+            ->where('e.id', $v['empleado_id'])
+            ->first(['e.id', 'e.nombres', 'e.apellidos', 'e.salario_base', 'c.nombre as cargo_nombre']);
+        if (!$emp) {
+            return response()->json(['success' => false, 'message' => 'Empleado no encontrado.'], 404);
+        }
+
+        $dias = (float) $v['dias_trabajados'];
+        $he = (float) ($v['hrs_ext_diurnas'] ?? 0);
+        $hn = (float) ($v['hrs_nocturnas'] ?? 0);
+        $hf = (float) ($v['hrs_feriadas'] ?? 0);
+        $m = $this->calcularMontos((float) $emp->salario_base, $dias, $he, $hn, $hf);
+
+        DB::connection('rrhh')->beginTransaction();
+        try {
+            $linea = PlanillaSPLinea::create([
+                'planilla_sp_id'       => $planilla->id,
+                'empleado_id'          => $emp->id,
+                'nombre'               => trim($emp->apellidos . ', ' . $emp->nombres),
+                'descripcion_servicio' => $emp->cargo_nombre ? 'Honorarios SP — ' . $emp->cargo_nombre : 'Honorarios',
+                'dias_periodo'         => $dias,
+                'dias_permiso'         => 0,
+                'dias_incapacidad'     => 0,
+                'dias_trabajados'      => $dias,
+                'salario_base'         => $emp->salario_base,
+                'monto_honorario'      => $m['montoHonorario'],
+                'hrs_ext_diurnas'      => $he,
+                'hrs_nocturnas'        => $hn,
+                'hrs_feriadas'         => $hf,
+                'monto_hrs_ext'        => $m['montoExt'],
+                'monto_hrs_noc'        => $m['montoNoc'],
+                'monto_hrs_fer'        => $m['montoFer'],
+                'total_ingresos'       => $m['totalIngresos'],
+                'retencion_isr'        => $m['retencion'],
+                'liquido'              => $m['liquido'],
+                'notas'                => $v['notas'] ?? 'Agregado manualmente',
+            ]);
+            $this->recalcularTotales($planilla);
+            DB::connection('rrhh')->commit();
+        } catch (\Throwable $e) {
+            DB::connection('rrhh')->rollBack();
+            throw $e;
+        }
+
+        return response()->json(['success' => true, 'data' => $linea], 201);
     }
 
     /**
