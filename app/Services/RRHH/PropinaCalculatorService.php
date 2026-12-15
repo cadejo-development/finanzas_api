@@ -303,7 +303,8 @@ class PropinaCalculatorService
         }
 
         // Calcular propina tabla y valor punto
-        $ventaSinIva   = (float) $periodo->venta_quincena;
+        // La venta se carga como TOTAL VENTA del reporte (con IVA): la propina se calcula sobre la venta sin IVA
+        $ventaSinIva   = round((float) $periodo->venta_quincena / 1.13, 2);
         // Sucursal con propina fija (Aeropuerto 1, Malcriadas): monto MENSUAL POR PERSONA, sin depender de la venta
         // ni de los puntos. Cada quincena le toca la mitad, proporcional a sus días laborados.
         $fijoMensual   = $config ? (float) ($config->monto_fijo_mensual ?? 0) : 0.0;
