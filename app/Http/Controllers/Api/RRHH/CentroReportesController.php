@@ -362,6 +362,77 @@ class CentroReportesController extends Controller
         ]);
     }
 
+    /**
+     * GET /rrhh/reportes/remesa-banco/brilo?tipo&anio&mes&quincena&fecha
+     * "BAN_Formato Importacion Transacciones Bancarias" de BRILO (CSV con comas, 13 columnas):
+     *   - 1 cargo (C) con el total de transferencias (tipo de cargo de transferencia, documento = correlativo BAC),
+     *     igual al total del .PRN, para conciliar contra el estado de cuenta.
+     *   - 1 cargo (C) por cada cheque (tipo de cargo de cheque), con el nombre de la persona como acreedor.
+     * Omitir contabilización = No: el pago genera su asiento (sueldos por pagar contra banco).
+     * Quedan fuera quienes se pagan con el cheque de su liquidación.
+     */
+    public function remesaBancoBrilo(Request $request)
+    {
+        $v = $request->validate(['fecha' => 'required|date']);
+        $datos = $this->remesaBanco($request)->getData(true)['data'];
+
+        $cta = DB::connection('rrhh')->table('contab_cuentas')
+            ->whereIn('clave', ['cuenta_bancaria', 'tipo_cargo_transferencia', 'tipo_cargo_cheque'])->pluck('cuenta', 'clave');
+        $banco = trim((string) ($cta['cuenta_bancaria'] ?? ''));
+        if ($banco === '') {
+            return response()->json(['success' => false, 'message' => 'Falta la cuenta bancaria en Configuración contable (Partida).'], 422);
+        }
+        $ncp = trim((string) ($cta['tipo_cargo_transferencia'] ?? '')) ?: 'NCP';
+        $che = trim((string) ($cta['tipo_cargo_cheque'] ?? '')) ?: 'CHE';
+
+        $fecha  = Carbon::parse($v['fecha'])->format('d/m/Y');
+        $meses  = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+        $nomTipo = ['salarios' => 'salarios', 'honorarios' => 'honorarios', 'propinas' => 'propinas'][$datos['tipo']];
+        $periodo = ($datos['quincena'] == 1 ? '1a' : '2a') . " quincena {$meses[$datos['mes'] - 1]} {$datos['anio']}";
+        $remesa  = DB::connection('rrhh')->table('remesas_banco')
+            ->where(['tipo' => $datos['tipo'], 'anio' => $datos['anio'], 'mes' => $datos['mes'], 'quincena' => $datos['quincena']])->first();
+        $doc = $remesa ? (string) $remesa->numero : '';
+
+        $filas = collect($datos['filas']);
+        $trans = $filas->filter(fn ($r) => $r['forma_pago'] === 'Transferencia' && $r['numero_cuenta'] !== '');
+        $cheques = $filas->where('forma_pago', 'Cheque')->sortBy(fn ($r) => (string) $r['apellidos'])->values();
+
+        $lim = fn ($t, $n) => mb_substr(trim(preg_replace('/\s+/', ' ', (string) $t)), 0, $n);
+        $reg = [];
+        if ($trans->count()) {
+            $reg[] = ['C', $fecha, $fecha, $banco, $ncp, $doc, number_format($trans->sum('liquido'), 2, '.', ''),
+                $lim("Planilla de {$nomTipo}", 150),
+                $lim("Pago planilla de {$nomTipo} {$periodo} por transferencia ({$trans->count()} personas)" . ($doc ? " - remesa BAC {$doc}" : ''), 1000),
+                '', '', 'No', 'No'];
+        }
+        foreach ($cheques as $r) {
+            $nombre = trim(($r['nombres'] ?? '') . ' ' . ($r['apellidos'] ?? ''));
+            $reg[] = ['C', $fecha, '', $banco, $che, '', number_format($r['liquido'], 2, '.', ''),
+                $lim($nombre, 150), $lim("Pago planilla de {$nomTipo} {$periodo} con cheque - código {$r['codigo']}", 1000),
+                '', '', 'No', 'No'];
+        }
+        if (!$reg) {
+            return response()->json(['success' => false, 'message' => 'No hay pagos por transferencia ni cheque en esta planilla.'], 422);
+        }
+
+        $head = ['Tipo de Transacción', 'Fecha', 'Fecha Aplicación Banco', 'Número Cuenta Bancaria', 'Código Tipo de Cargo/Tipo de Abono',
+            'Número Documento', 'Monto', 'Nombre Acreedor (Cargos)', 'Motivo/Observaciones', 'Código Centro de Costo',
+            'Codigo Sub-Centro de Costo', 'Cheque Entregado', 'Omitir Generar Contabilización'];
+        $out = fopen('php://temp', 'r+');
+        fputcsv($out, $head);
+        foreach ($reg as $r) fputcsv($out, $r);
+        rewind($out);
+        $csv = mb_convert_encoding(str_replace("\n", "\r\n", stream_get_contents($out)), 'Windows-1252', 'UTF-8');
+
+        $nombre = 'BAN_' . strtoupper($nomTipo) . "_{$datos['quincena']}Q" . strtoupper($meses[$datos['mes'] - 1]) . $datos['anio'] . '.csv';
+        return response($csv, 200, [
+            'Content-Type'        => 'text/csv; charset=Windows-1252',
+            'Content-Disposition' => 'attachment; filename="' . $nombre . '"',
+            'X-Archivo'           => rawurlencode($nombre),
+            'Access-Control-Expose-Headers' => 'X-Archivo',
+        ]);
+    }
+
     // ─── Costo patronal ──────────────────────────────────────────────────────
 
     /** GET /rrhh/reportes/costo-patronal?anio&mes[&quincena] — solo planilla de salarios */

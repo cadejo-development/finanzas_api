@@ -902,6 +902,7 @@ Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tec
     Route::get('spu',                 [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'spu']);
     Route::get('remesa-banco',        [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'remesaBanco']);
     Route::get('remesa-banco/prn',    [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'remesaBancoPrn']);
+    Route::get('remesa-banco/brilo',  [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'remesaBancoBrilo']);
 });
 
 // Constancias de salario con QR (emisión: nómina; verificación pública por token)
