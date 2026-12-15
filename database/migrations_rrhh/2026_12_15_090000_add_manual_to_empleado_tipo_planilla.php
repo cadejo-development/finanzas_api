@@ -13,8 +13,8 @@ return new class extends Migration
 {
     public function up(): void
     {
-        if (!Schema::hasColumn('empleado_tipo_planilla', 'manual')) {
-            Schema::table('empleado_tipo_planilla', function (Blueprint $table) {
+        if (!Schema::connection('pgsql')->hasColumn('empleado_tipo_planilla', 'manual')) {
+            Schema::connection('pgsql')->table('empleado_tipo_planilla', function (Blueprint $table) {
                 $table->boolean('manual')->default(false)->after('fecha_fin');
             });
         }
@@ -22,8 +22,8 @@ return new class extends Migration
 
     public function down(): void
     {
-        if (Schema::hasColumn('empleado_tipo_planilla', 'manual')) {
-            Schema::table('empleado_tipo_planilla', function (Blueprint $table) {
+        if (Schema::connection('pgsql')->hasColumn('empleado_tipo_planilla', 'manual')) {
+            Schema::connection('pgsql')->table('empleado_tipo_planilla', function (Blueprint $table) {
                 $table->dropColumn('manual');
             });
         }

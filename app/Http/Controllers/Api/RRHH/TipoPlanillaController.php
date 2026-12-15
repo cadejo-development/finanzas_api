@@ -67,7 +67,7 @@ class TipoPlanillaController extends Controller
         $asignados = DB::table('empleado_tipo_planilla as etp')
             ->join('tipo_planilla as tp', 'tp.id', '=', 'etp.tipo_planilla_id')
             ->where('etp.empleado_id', $empleadoId)
-            ->select('tp.id', 'tp.slug', 'tp.nombre', 'tp.descripcion', 'etp.fecha_inicio', 'etp.fecha_fin', 'etp.manual')
+            ->select(array_merge(['tp.id', 'tp.slug', 'tp.nombre', 'tp.descripcion', 'etp.fecha_inicio', 'etp.fecha_fin'], $this->tieneManual() ? ['etp.manual'] : []))
             ->orderBy('tp.id')
             ->get();
 
@@ -96,29 +96,38 @@ class TipoPlanillaController extends Controller
         }
 
         // Ajuste manual: si no se indica, se conserva el valor anterior del tipo (nuevo = manual)
-        $previos = DB::table('empleado_tipo_planilla')->where('empleado_id', $empleadoId)->pluck('manual', 'tipo_planilla_id');
+        $previos = $this->tieneManual()
+            ? DB::table('empleado_tipo_planilla')->where('empleado_id', $empleadoId)->pluck('manual', 'tipo_planilla_id')
+            : collect();
+        $conManual = $this->tieneManual();
         foreach ($tiposMapa as $k => $t) {
             $tiposMapa[$k]['manual'] = array_key_exists('manual', $t) && $t['manual'] !== null
                 ? (bool) $t['manual']
                 : (isset($previos[$k]) ? (bool) $previos[$k] : true);
         }
 
-        DB::transaction(function () use ($empleadoId, $tiposMapa) {
+        DB::transaction(function () use ($empleadoId, $tiposMapa, $conManual) {
             DB::table('empleado_tipo_planilla')->where('empleado_id', $empleadoId)->delete();
             DB::table('empleado_tipo_planilla')->insert(
-                array_map(fn($t) => [
+                array_map(fn($t) => array_merge([
                     'empleado_id'      => $empleadoId,
                     'tipo_planilla_id' => $t['tipo_planilla_id'],
                     'fecha_inicio'     => $t['fecha_inicio'],
                     'fecha_fin'        => $t['fecha_fin'] ?? null,
-                    'manual'           => $t['manual'],
                     'created_at'       => now(),
                     'updated_at'       => now(),
-                ], array_values($tiposMapa))
+                ], $conManual ? ['manual' => $t['manual']] : []), array_values($tiposMapa))
             );
         });
 
         return $this->getEmpleado($empleadoId);
+    }
+
+    /** La columna `manual` existe (la crea la migración del 15/12). */
+    private function tieneManual(): bool
+    {
+        static $v = null;
+        return $v ??= \Illuminate\Support\Facades\Schema::hasColumn('empleado_tipo_planilla', 'manual');
     }
 
     /**

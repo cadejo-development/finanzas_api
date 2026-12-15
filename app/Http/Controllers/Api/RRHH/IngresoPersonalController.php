@@ -520,6 +520,13 @@ class IngresoPersonalController extends RRHHBaseController
         }
     }
 
+    /** La columna empleado_tipo_planilla.manual existe (ajustes manuales de RRHH). */
+    private function etpTieneManual(): bool
+    {
+        static $v = null;
+        return $v ??= \Illuminate\Support\Facades\Schema::connection('pgsql')->hasColumn('empleado_tipo_planilla', 'manual');
+    }
+
     /**
      * Asigna tipo_planilla=honorarios al empleado por el período de prueba.
      * Cierra la asignación de salarios para que no aparezca en planilla salarios durante prueba.
@@ -536,7 +543,7 @@ class IngresoPersonalController extends RRHHBaseController
             DB::connection('pgsql')->table('empleado_tipo_planilla')
                 ->where('empleado_id', $empleadoId)
                 ->where('tipo_planilla_id', $salId)
-                ->where(fn ($q) => $q->whereNull('manual')->orWhere('manual', false))
+                ->when($this->etpTieneManual(), fn ($w) => $w->where(fn ($q) => $q->whereNull('manual')->orWhere('manual', false)))
                 ->delete();
 
             // Upsert honorarios
@@ -583,7 +590,7 @@ class IngresoPersonalController extends RRHHBaseController
             DB::connection('pgsql')->table('empleado_tipo_planilla')
                 ->where('empleado_id', $empleadoId)
                 ->where('tipo_planilla_id', $honId)
-                ->where(fn ($q) => $q->whereNull('manual')->orWhere('manual', false))
+                ->when($this->etpTieneManual(), fn ($w) => $w->where(fn ($q) => $q->whereNull('manual')->orWhere('manual', false)))
                 ->update(['fecha_fin' => $fechaFinPrueba->toDateString(), 'updated_at' => now()]);
 
             // Reabrir o crear salarios desde el día siguiente al fin de prueba
