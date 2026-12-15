@@ -105,7 +105,12 @@ class CargosController extends Controller
 
             $data['nombre']      = $this->normalizarNombre($data['nombre']);
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';
+            $nombreAntes = $cargo->nombre;
             $cargo->update($data);
+            // Plazas que tenían escrito el mismo nombre (solo forma) quedan igual al catálogo
+            \Illuminate\Support\Facades\DB::connection('pgsql')->table('plazas')->where('cargo_id', $cargo->id)
+                ->whereRaw('lower(trim(puesto)) = lower(?)', [trim($nombreAntes)])
+                ->update(['puesto' => $cargo->nombre, 'updated_at' => now()]);
 
             return response()->json($cargo);
         });
