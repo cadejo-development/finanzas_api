@@ -510,18 +510,12 @@ class DesvinculacionesController extends RRHHBaseController
             'aud_usuario'           => Auth::user()->email,
         ]);
 
-        // Ya ajustada por Planillas: vacación proporcional como pago de vacaciones (con ISSS, AFP y renta);
-        // indemnización, aguinaldo, propinas pendientes y otros como "otro ingreso" (exentos)
-        $vac      = round((float) $v['vacacion'], 2);
-        $planilla = app(\App\Http\Controllers\Api\RRHH\PlanillasController::class)
-            ->aplicarLiquidacionEnPlanilla($id, (int) $d->empleado_id, $d->fecha_efectiva->toDateString(), round($total - $vac, 2), $vac);
-        if ($planilla['descuentos_vacacion'] !== null) {
-            $det = $propuesta['detalle'] + ['descuentos_vacacion' => $planilla['descuentos_vacacion']];
-            $det['descuentos_vacacion'] = $planilla['descuentos_vacacion'];
-            DB::connection('rrhh')->table('desvinculaciones')->where('id', $id)
-                ->update(['liq_detalle' => json_encode($det, JSON_UNESCAPED_UNICODE)]);
-        }
-
+        // El finiquito va en la planilla de liquidación de la quincena del retiro (no en la de salarios)
+        [$la, $lm, $lq] = \App\Services\RRHH\PlanillaLiquidacionService::quincenaDe($d->fecha_efectiva->toDateString());
+        $pl = app(\App\Services\RRHH\PlanillaLiquidacionService::class)->sincronizar($la, $lm, $lq);
+        $planilla = $pl->estado === 'borrador'
+            ? ['aplicada' => true, 'planilla_id' => $pl->id, 'mensaje' => "Cargada en la planilla de liquidación Q{$lq} {$lm}/{$la}."]
+            : ['aplicada' => false, 'planilla_id' => $pl->id, 'mensaje' => "La planilla de liquidación Q{$lq} {$lm}/{$la} ya está aprobada; el cambio no se aplicó."];
         return response()->json(['success' => true, 'data' => ['total' => $total, 'planilla' => $planilla]]);
     }
 }

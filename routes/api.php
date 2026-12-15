@@ -911,6 +911,17 @@ Route::prefix('rrhh/constancias')->middleware(['auth:sanctum', 'role:rrhh_admin,
     Route::post('',             [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'emitir']);
     Route::post('{token}/pdf',  [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'pdf']);
 });
+// Planilla de liquidación (finiquitos por quincena): nómina; la partida también la ve el contador
+Route::prefix('rrhh/planillas-liquidacion')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas'])->group(function () {
+    Route::get('',         [\App\Http\Controllers\Api\RRHH\PlanillaLiquidacionController::class, 'show']);
+    Route::post('aprobar', [\App\Http\Controllers\Api\RRHH\PlanillaLiquidacionController::class, 'aprobar']);
+    Route::post('reabrir', [\App\Http\Controllers\Api\RRHH\PlanillaLiquidacionController::class, 'reabrir'])->middleware('role:rrhh_admin');
+    Route::get('bancos',   [\App\Http\Controllers\Api\RRHH\PlanillaLiquidacionController::class, 'bancos']);
+});
+Route::prefix('rrhh/planillas-liquidacion')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,contador', 'lectura-contador'])->group(function () {
+    Route::get('partida',     [\App\Http\Controllers\Api\RRHH\PlanillaLiquidacionController::class, 'partida']);
+    Route::get('partida/csv', [\App\Http\Controllers\Api\RRHH\PlanillaLiquidacionController::class, 'partidaCsv']);
+});
 Route::get('public/constancias/{token}', [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'verificar']);
 Route::get('rrhh/propinas-proporcion', [\App\Http\Controllers\Api\RRHH\PropinaProporcionController::class, 'index'])
     ->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas,contador']);
