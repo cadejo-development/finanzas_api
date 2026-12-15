@@ -835,7 +835,7 @@ Route::middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
 });
 
 // ─── RRHH Planillas (solo rrhh_admin) ────────────────────────────────────────
-Route::prefix('rrhh/planillas')->middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
+Route::prefix('rrhh/planillas')->middleware(['auth:sanctum', 'role:rrhh_admin,contador', 'lectura-contador'])->group(function () {
 
     // IMPORTANTE: rutas estáticas ANTES de {id} para evitar conflictos de orden
     Route::get('mantenimiento/config',              [MantenimientoPlanillaController::class, 'getConfig']);
@@ -894,7 +894,7 @@ Route::prefix('rrhh/planillas')->middleware(['auth:sanctum', 'role:rrhh_admin'])
 // Centro de Reportes (salarios, honorarios, propinas)
 //   Nómina (montos): solo administrador de RRHH y técnico de planillas.
 //   Personal (altas, bajas, activos, cumpleaños, aniversarios): además analistas de RRHH.
-Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas'])->group(function () {
+Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,contador', 'lectura-contador'])->group(function () {
     Route::get('centro/resumen',      [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'resumen']);
     Route::get('consolidada',         [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'consolidada']);
     Route::get('costo-patronal',      [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'costoPatronal']);
@@ -912,23 +912,23 @@ Route::prefix('rrhh/constancias')->middleware(['auth:sanctum', 'role:rrhh_admin,
 });
 Route::get('public/constancias/{token}', [\App\Http\Controllers\Api\RRHH\ConstanciaSalarioController::class, 'verificar']);
 Route::get('rrhh/propinas-proporcion', [\App\Http\Controllers\Api\RRHH\PropinaProporcionController::class, 'index'])
-    ->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas']);
-Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas'])->group(function () {
+    ->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas,contador']);
+Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,contador', 'lectura-contador'])->group(function () {
     Route::get('planillas/{id}/partida',     [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'show']);
     Route::get('planillas/{id}/partida/csv', [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'csv']);
     Route::get('contabilidad/config',        [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'config']);
     Route::put('contabilidad/config',        [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'guardar']);
 });
-Route::prefix('rrhh/contabilidad')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas'])->group(function () {
+Route::prefix('rrhh/contabilidad')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas,contador', 'lectura-contador'])->group(function () {
     Route::get('centros-costo',            [\App\Http\Controllers\Api\RRHH\CentrosCostoController::class, 'index']);
     Route::post('centros-costo/importar',  [\App\Http\Controllers\Api\RRHH\CentrosCostoController::class, 'importar']);
     Route::put('unidades/{id}/ceco',       [\App\Http\Controllers\Api\RRHH\CentrosCostoController::class, 'asignar']);
 });
-Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,rrhh_analista,rrhh_analista_jr'])->group(function () {
+Route::prefix('rrhh/reportes')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_planillas,rrhh_analista,rrhh_analista_jr,contador', 'lectura-contador'])->group(function () {
     Route::get('personal',            [\App\Http\Controllers\Api\RRHH\CentroReportesController::class, 'personal']);
 });
 
-Route::prefix('rrhh/planillas-sp')->middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
+Route::prefix('rrhh/planillas-sp')->middleware(['auth:sanctum', 'role:rrhh_admin,contador', 'lectura-contador'])->group(function () {
     Route::get('',                                  [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'index']);
     Route::post('',                                 [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'store']);
     Route::get('{id}',                              [\App\Http\Controllers\Api\RRHH\PlanillaSPController::class, 'show']);
@@ -945,7 +945,7 @@ Route::prefix('rrhh/planillas-sp')->middleware(['auth:sanctum', 'role:rrhh_admin
 });
 
 // ─── RRHH Planilla Aguinaldo (solo rrhh_admin) ───────────────────────────────
-Route::prefix('rrhh/planillas-aguinaldo')->middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
+Route::prefix('rrhh/planillas-aguinaldo')->middleware(['auth:sanctum', 'role:rrhh_admin,contador', 'lectura-contador'])->group(function () {
     Route::get('',                          [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'index']);
     Route::post('generar',                  [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'generar']);
     Route::get('{id}',                      [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'show']);
@@ -956,7 +956,7 @@ Route::prefix('rrhh/planillas-aguinaldo')->middleware(['auth:sanctum', 'role:rrh
 });
 
 // ─── RRHH Propinas (solo rrhh_admin) ─────────────────────────────────────────
-Route::prefix('rrhh/propinas')->middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
+Route::prefix('rrhh/propinas')->middleware(['auth:sanctum', 'role:rrhh_admin,contador', 'lectura-contador'])->group(function () {
     // Mantenimiento
     Route::get('mantenimiento/config-sucursales',          [PropinasMantenimientoController::class, 'getConfigSucursales']);
     Route::post('mantenimiento/config-sucursales',         [PropinasMantenimientoController::class, 'storeConfigSucursal']);

@@ -23,6 +23,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'role'       => \App\Http\Middleware\CheckRole::class,
             'permission' => \App\Http\Middleware\CheckPermission::class,
             'view-as'    => \App\Http\Middleware\ViewAsMiddleware::class,
+            'lectura-contador' => \App\Http\Middleware\SoloLecturaContador::class,
             // Sobrescribir alias 'auth' para que redirectTo() nunca llame route('login')
             'auth'       => \App\Http\Middleware\Authenticate::class,
         ]);

@@ -560,7 +560,7 @@ class CentroReportesController extends Controller
 
         // El salario solo lo ven administrador de RRHH y técnico de planillas (no analistas)
         $u = $request->user();
-        if (!$u->hasRole('rrhh_admin') && !$u->hasRole('tecnico_planillas')) {
+        if (!$u->hasRole('rrhh_admin') && !$u->hasRole('tecnico_planillas') && !$u->hasRole('contador')) {
             $filas = collect($filas)->map(function ($r) { unset($r->salario_base, $r->monto_vacacion, $r->pagado_mes); return $r; });
         }
 
