@@ -82,10 +82,18 @@ class LiquidacionService
             ->where(fn ($q) => $q->whereNull('etp.fecha_inicio')->orWhere('etp.fecha_inicio', '<=', $fin->toDateString()))
             ->where(fn ($q) => $q->whereNull('etp.fecha_fin')->orWhere('etp.fecha_fin', '>=', $fin->toDateString()))
             ->exists();
-        if ($tipo === 'abandono' && $esHonorarios) {
+        // Período de prueba vigente a la fecha de salida
+        $enPrueba = DB::connection('rrhh')->table('periodos_prueba')->where('empleado_id', $empleadoId)
+            ->where('estado', 'en_prueba')
+            ->where(fn ($q) => $q->whereNull('fecha_fin_estimada')->orWhere('fecha_fin_estimada', '>=', $fin->toDateString()))
+            ->exists();
+        if ($esHonorarios || $enPrueba) {
+            // Por honorarios o en período de prueba no hay proporcionales de nada: solo los días laborados
+            $aplica = false;
+            $indem = 0.0;
             $vacacion = 0.0;
             $aguinaldo = 0.0;
-            $regla = 'Abandono en periodo de prueba (honorarios): no hay liquidación ni aportaciones. Los días trabajados se pagan en la planilla de honorarios con retención del 10%.';
+            $regla = 'Por honorarios o en período de prueba: no hay indemnización ni vacación o aguinaldo proporcional. Solo se pagan los días laborados en su planilla (honorarios con retención del 10%).';
         }
 
         $prop = $this->propinasPendientes($empleadoId, $fin);
