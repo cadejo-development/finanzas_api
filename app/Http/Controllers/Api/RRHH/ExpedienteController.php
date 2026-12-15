@@ -325,6 +325,12 @@ class ExpedienteController extends RRHHBaseController
             ->orderByDesc('fecha_amonestacion')
             ->get()
             ->map(fn ($a) => $enrichProcesador(array_merge($a->toArray(), ['_tipo_accion' => 'amonestacion'])));
+        // Faltas injustificadas: historial completo, se conserva aunque la persona esté de baja
+        $faltas = \App\Models\RRHH\AusenciaInjustificada::where('empleado_id', $empleadoId)->orderByDesc('fecha')->get()
+            ->map(fn ($a) => $enrichProcesador(array_merge($a->toArray(), [
+                '_tipo_accion' => 'falta',
+                'estado'       => $a->cubierta_por_incapacidad_id ? 'Cubierta por incapacidad' : 'Injustificada',
+            ])));
         $traslados    = Traslado::where('empleado_id', $empleadoId)->orderByDesc('fecha_efectiva')->get()->map(fn ($t) => $enrichProcesador(array_merge($t->toArray(), ['_tipo_accion' => 'traslado'])));
         $cambiosSalariales = CambioSalarial::with('tipoAumento')->where('empleado_id', $empleadoId)->whereNotNull('aplicado_en')->orderByDesc('fecha_efectiva')->get()->map(fn ($c) => $enrichProcesador(array_merge($c->toArray(), ['_tipo_accion' => 'cambio_salarial'])));
         $desvinculaciones  = Desvinculacion::with('motivo')->where('empleado_id', $empleadoId)->orderByDesc('fecha_efectiva')->get()->map(fn ($d) => $enrichProcesador(array_merge($d->toArray(), ['_tipo_accion' => 'desvinculacion'])));
@@ -336,6 +342,7 @@ class ExpedienteController extends RRHHBaseController
                 'vacaciones'        => $vacaciones,
                 'incapacidades'     => $incapacidades,
                 'amonestaciones'    => $amonestaciones,
+                'faltas'            => $faltas,
                 'traslados'         => $traslados,
                 'cambios_salariales'=> $cambiosSalariales,
                 'desvinculaciones'  => $desvinculaciones,

@@ -21,10 +21,12 @@ class AusenciasController extends RRHHBaseController
      */
     public function index(Request $request): JsonResponse
     {
-        $subordinadosIds = $this->getSubordinadosIds();
-
-        $query = AusenciaInjustificada::whereIn('empleado_id', $subordinadosIds)
-            ->orderByDesc('fecha');
+        // RRHH (admin y analistas) ve el historial completo, incluso de personas dadas de baja,
+        // igual que amonestaciones. Jefatura solo ve su equipo activo.
+        $query = AusenciaInjustificada::orderByDesc('fecha');
+        if (!($this->esAdminRrhh() || $this->esAnalistaRrhh())) {
+            $query->whereIn('empleado_id', $this->getSubordinadosIds());
+        }
 
         if ($empleadoId = $request->query('empleado_id')) {
             $query->where('empleado_id', (int) $empleadoId);
