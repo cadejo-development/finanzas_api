@@ -29,7 +29,8 @@ class DespidoNotificador
             $detalles = [
                 'Cargo'          => $d->cargo_nombre ?? '—',
                 'Sucursal'       => $d->sucursal_nombre ?? '—',
-                'Fecha efectiva' => optional($d->fecha_efectiva)->format('d/m/Y') ?? '—',
+                'Último día a laborar' => optional($d->fecha_efectiva)->format('d/m/Y') ?? '—',
+                'Fecha efectiva' => $d->fecha_efectiva ? $d->fecha_efectiva->copy()->addDay()->format('d/m/Y') : '—',
                 'Causal'         => $d->motivo?->nombre ?? '—',
                 ($aprobado ? 'Autorizado por' : 'Rechazado por') => $resueltoPor,
             ];

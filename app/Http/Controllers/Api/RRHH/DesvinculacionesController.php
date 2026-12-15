@@ -125,13 +125,14 @@ class DesvinculacionesController extends RRHHBaseController
                 if ($motivoAb) $validated['motivo_id'] = $motivoAb;
             }
 
-            // Despidos: con al menos un día de anticipación (RRHH puede registrar con otra fecha)
+            // Despidos: fecha_efectiva guarda el ÚLTIMO DÍA A LABORAR (hasta ahí se paga); la fecha efectiva
+            // del despido es el día siguiente. Con un día de anticipación: último día desde hoy (RRHH, cualquier fecha).
             if ($esDespido && !$esRrhh) {
-                $manana = now('America/El_Salvador')->addDay()->toDateString();
-                if (substr($validated['fecha_efectiva'], 0, 10) < $manana) {
+                $hoy = now('America/El_Salvador')->toDateString();
+                if (substr($validated['fecha_efectiva'], 0, 10) < $hoy) {
                     return response()->json([
                         'success' => false,
-                        'message' => 'El despido debe ingresarse con al menos un día de anticipación: la fecha efectiva debe ser a partir de mañana.',
+                        'message' => 'El despido debe ingresarse con al menos un día de anticipación: el último día a laborar debe ser a partir de hoy (la fecha efectiva queda para mañana).',
                     ], 422);
                 }
             }
@@ -168,6 +169,12 @@ class DesvinculacionesController extends RRHHBaseController
                 'Fecha efectiva' => $desvinculacion->fecha_efectiva,
                 'Motivo'         => $desvinculacion->motivo?->nombre ?? '—',
             ];
+            if ($esDespido) {
+                $ud = \Carbon\Carbon::parse($validated['fecha_efectiva']);
+                unset($detallesNotif['Fecha efectiva']);
+                $detallesNotif['Último día a laborar'] = $ud->format('d/m/Y');
+                $detallesNotif['Fecha efectiva']       = $ud->copy()->addDay()->format('d/m/Y');
+            }
 
             if ($requiereOps) {
                 // Correo a Gerencia de Operaciones con botones Aprobar / Rechazar.
