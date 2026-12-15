@@ -176,7 +176,7 @@ class PlanillaSPController extends RRHHBaseController
             if ($ingresos->isNotEmpty()) {
                 $salieronAntes = DB::connection('rrhh')->table('desvinculaciones')
                     ->whereIn('empleado_id', $ingresos->pluck('empleado_id')->map(fn ($v) => (string) $v)->all())
-                    ->whereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado'])
+                    ->whereNotIn('estado', ['pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado'])
                     ->where('fecha_efectiva', '<', $fechaInicioQ)
                     ->pluck('empleado_id')->map(fn ($v) => (int) $v)->all();
                 $ingresos = $ingresos->reject(fn ($i) => in_array((int) $i->empleado_id, $salieronAntes, true))->values();
@@ -868,7 +868,7 @@ class PlanillaSPController extends RRHHBaseController
                 if ($ingresos->isNotEmpty()) {
                     $salieronAntesR = DB::connection('rrhh')->table('desvinculaciones')
                         ->whereIn('empleado_id', $ingresos->pluck('empleado_id')->map(fn ($v) => (string) $v)->all())
-                        ->where(fn ($w) => $w->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']))
+                        ->where(fn ($w) => $w->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado']))
                         ->where('fecha_efectiva', '<', $fechaInicioQ)
                         ->pluck('empleado_id')->map(fn ($v) => (int) $v)->all();
                     $ingresos = $ingresos->reject(fn ($i) => in_array((int) $i->empleado_id, $salieronAntesR, true))->values();
@@ -1458,7 +1458,7 @@ class PlanillaSPController extends RRHHBaseController
         return DB::connection('rrhh')->table('desvinculaciones')
             ->whereBetween('fecha_efectiva', [$desde, $hasta])
             ->where(function ($q) {
-                $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
+                $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado']);
             })
             ->pluck('empleado_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
     }

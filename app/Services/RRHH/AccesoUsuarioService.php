@@ -63,7 +63,7 @@ class AccesoUsuarioService
             ->whereIn('empleado_id', array_map('strval', $candidatos))
             ->where('fecha_efectiva', '<=', $hoy)
             ->where(function ($q) {
-                $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
+                $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado']);
             })
             ->pluck('empleado_id')->map(fn ($id) => (int) $id)->all();
 

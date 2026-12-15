@@ -643,7 +643,7 @@ class PlanillaSalariosService
             $ultimaBaja = DB::connection('rrhh')->table('desvinculaciones')
                 ->whereIn('empleado_id', array_map(fn ($e) => (string) $e['id'], $empleados))
                 ->where(function ($q) {
-                    $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
+                    $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado']);
                 })
                 ->groupBy('empleado_id')
                 ->selectRaw('empleado_id, MAX(fecha_efectiva) AS f')

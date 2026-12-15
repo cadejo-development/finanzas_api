@@ -1005,17 +1005,22 @@ abstract class RRHHBaseController extends Controller
         string $rutaFrontend,
         int    $solicitudId,
         string $tipoModelo,
+        string $rol = 'gerencia_ops',
     ): void {
         try {
-            $destinatarios = DB::connection('pgsql')
+            $q = DB::connection('pgsql')
                 ->table('role_user as ru')
                 ->join('roles as r', 'r.id', '=', 'ru.role_id')
                 ->join('users as u', 'u.id', '=', 'ru.user_id')
-                ->where('r.codigo', 'gerencia_ops')
+                ->where('r.codigo', $rol)
                 ->where('r.system_id', self::RRHH_SYSTEM_ID)
-                ->whereNotNull('u.email')
-                ->select('u.id', 'u.name', 'u.email')
-                ->get();
+                ->whereNotNull('u.email');
+            if ($rol === 'rrhh_admin') {
+                // Mismos destinatarios que los avisos de RRHH
+                $q->where('u.recibe_notif_rrhh', true)
+                  ->whereNotIn('u.email', ['david@cervezacadejo.com', 'juanlopez@cervezacadejo.com']);
+            }
+            $destinatarios = $q->select('u.id', 'u.name', 'u.email')->distinct()->get();
 
             if ($destinatarios->isEmpty()) return;
 
@@ -1038,7 +1043,7 @@ abstract class RRHHBaseController extends Controller
                 Mail::to($dest->email)->send($mailable);
 
                 $this->registrarEmailLog([
-                    'tipo'            => 'solicitud_aprobacion_gerencia_ops',
+                    'tipo'            => $rol === 'rrhh_admin' ? 'solicitud_aprobacion_rrhh' : 'solicitud_aprobacion_gerencia_ops',
                     'destinatario'    => $dest->email,
                     'asunto'          => $mailable->envelope()->subject,
                     'estado'          => 'enviado',

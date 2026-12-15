@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\DB;
  */
 class PlanillaLiquidacionService
 {
-    private const EXCLUIDOS = ['pendiente_gerencia_ops', 'retractada', 'rechazado'];
+    private const EXCLUIDOS = ['pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado'];
 
     public function __construct(private PlanillaCalculatorService $calc, private LiquidacionService $liq) {}
 

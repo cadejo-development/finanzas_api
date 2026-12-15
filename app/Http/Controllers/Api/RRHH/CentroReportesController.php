@@ -216,7 +216,7 @@ class CentroReportesController extends Controller
             $ingresos = DB::connection('pgsql')->table('empleados')->whereIn('id', $ids)->pluck('fecha_ingreso', 'id');
             $enLiquidacion = DB::connection('rrhh')->table('desvinculaciones')->whereIn('empleado_id', $ids)
                 ->when($tipo !== 'propinas', fn ($w) => $w->whereIn('tipo', ['renuncia', 'abandono']))
-                ->where(fn ($w) => $w->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']))
+                ->where(fn ($w) => $w->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado']))
                 ->groupBy('empleado_id')->selectRaw('empleado_id, MAX(fecha_efectiva) AS salida')->pluck('salida', 'empleado_id')
                 ->filter(fn ($salida, $id) => Carbon::parse($salida)->lessThan($diaPago)
                     && !(!empty($ingresos[$id]) && Carbon::parse($ingresos[$id])->greaterThan(Carbon::parse($salida))));

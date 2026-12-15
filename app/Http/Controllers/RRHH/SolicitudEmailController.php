@@ -139,6 +139,7 @@ class SolicitudEmailController extends Controller
             ]);
         }
 
+        $aprobadorRrhh = $solicitud->estado === 'pendiente_rrhh';
         $solicitud->update([
             'estado'       => $nuevoEstado,
             'aprobado_en'  => now(),
@@ -161,7 +162,7 @@ class SolicitudEmailController extends Controller
 
         // Notificar resultado
         if ($tipo === 'despido') {
-            \App\Services\RRHH\DespidoNotificador::resolucion($solicitud, $nuevoEstado === 'aprobado', null, 'Gerencia de Operaciones (desde el correo)');
+            \App\Services\RRHH\DespidoNotificador::resolucion($solicitud, $nuevoEstado === 'aprobado', null, ($aprobadorRrhh ? 'RRHH' : 'Gerencia de Operaciones') . ' (desde el correo)', $aprobadorRrhh ? 'RRHH' : 'Gerencia de Operaciones');
         } else {
             $this->notificarEmpleado($solicitud, $tipo, $nuevoEstado);
         }

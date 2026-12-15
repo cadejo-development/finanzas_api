@@ -57,7 +57,7 @@ async function main() {
       FROM desvinculaciones
       WHERE fecha_efectiva < $1  -- último día laborado: se inactiva al día siguiente
         AND empleado_id = ANY($2)
-        AND (estado IS NULL OR estado NOT IN ('pendiente_gerencia_ops', 'retractada', 'rechazado'))
+        AND (estado IS NULL OR estado NOT IN ('pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado'))
       ORDER BY fecha_efectiva
     `, [hoy, activosIds]);
 

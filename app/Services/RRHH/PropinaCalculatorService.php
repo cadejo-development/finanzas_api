@@ -459,7 +459,7 @@ class PropinaCalculatorService
         $f = DB::connection('rrhh')->table('desvinculaciones')
             ->where('empleado_id', (string) $empleadoId)
             ->where(function ($q) {
-                $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'retractada', 'rechazado']);
+                $q->whereNull('estado')->orWhereNotIn('estado', ['pendiente_gerencia_ops', 'pendiente_rrhh', 'retractada', 'rechazado']);
             })
             ->max('fecha_efectiva');
         return $cache[$empleadoId] = $f ? substr((string) $f, 0, 10) : null;

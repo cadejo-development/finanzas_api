@@ -19,7 +19,7 @@ class DespidoNotificador
 {
     private const RRHH_SYSTEM_ID = 5;
 
-    public static function resolucion(Desvinculacion $d, bool $aprobado, ?string $motivo, string $resueltoPor): void
+    public static function resolucion(Desvinculacion $d, bool $aprobado, ?string $motivo, string $resueltoPor, string $aprobador = 'Gerencia de Operaciones'): void
     {
         try {
             $d->loadMissing('motivo');
@@ -47,7 +47,7 @@ class DespidoNotificador
                     ->whereNotNull('u.email')->where('u.recibe_notif_rrhh', true)
                     ->whereNotIn('u.email', ['david@cervezacadejo.com', 'juanlopez@cervezacadejo.com'])
                     ->get(['u.name', 'u.email'])
-                    ->map(fn ($u) => ['nombre' => $u->name, 'email' => $u->email, 'tipo' => 'Despido autorizado por Gerencia de Operaciones — procede la desvinculación']);
+                    ->map(fn ($u) => ['nombre' => $u->name, 'email' => $u->email, 'tipo' => "Despido autorizado por {$aprobador} — procede la desvinculación"]);
             }
 
             $jefe = $d->procesado_por_id ? $pg->table('empleados')->where('id', $d->procesado_por_id)->first() : null;
@@ -56,7 +56,7 @@ class DespidoNotificador
                 $destinos->push([
                     'nombre' => trim($jefe->nombres . ' ' . $jefe->apellidos),
                     'email'  => $jefeEmail,
-                    'tipo'   => $aprobado ? 'Despido autorizado — pasa a RRHH' : 'Despido rechazado por Gerencia de Operaciones',
+                    'tipo'   => $aprobado ? 'Despido autorizado — pasa a RRHH' : "Despido rechazado por {$aprobador}",
                 ]);
             }
 
