@@ -49,7 +49,7 @@ class PlazasController extends Controller
         if (!$sucursalId) return response()->json([]);
 
         $rows = DB::connection('pgsql')->select("
-            SELECT p.id AS plaza_id, p.codigo AS plaza_codigo, c.id AS cargo_id, c.nombre AS cargo_nombre
+            SELECT p.id AS plaza_id, p.codigo AS plaza_codigo, c.id AS cargo_id, c.nombre AS cargo_nombre, d.nombre AS departamento_nombre
             FROM plazas p
             JOIN cargos c ON c.id = p.cargo_id
             JOIN departamentos d ON d.id = p.departamento_id
@@ -61,6 +61,10 @@ class PlazasController extends Controller
               AND c.id != ?
             ORDER BY c.nombre
         ", [$sucursalId, $cargoExcluir ?: 0]);
+
+        // Sin las plazas ya reservadas por otro traslado pendiente o por aplicar
+        $reservadas = \App\Services\RRHH\TrasladoService::plazasReservadas();
+        $rows = array_values(array_filter($rows, fn ($r) => !in_array((int) $r->plaza_id, $reservadas, true)));
 
         return response()->json($rows);
     }

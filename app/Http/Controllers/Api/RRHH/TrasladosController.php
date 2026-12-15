@@ -17,6 +17,9 @@ class TrasladosController extends RRHHBaseController
      */
     public function index(): JsonResponse
     {
+        // Aplicar traslados aprobados cuya fecha ya llegó (el proceso programado no siempre corre)
+        try { \App\Services\RRHH\TrasladoService::aplicarVencidos(); } catch (\Throwable) {}
+
         $subordinadosIds = $this->getSubordinadosIds();
 
         $query = Traslado::orderByDesc('id');
@@ -111,6 +114,7 @@ class TrasladosController extends RRHHBaseController
                 'empleado_id'          => 'required|integer',
                 'sucursal_destino_id'  => 'required|integer',
                 'cargo_destino_id'     => 'nullable|integer',
+                'plaza_destino_id'     => 'required|integer',
                 'fecha_efectiva'       => 'required|date',
                 'motivo'               => 'nullable|string|max:500',
             ]);
@@ -137,19 +141,22 @@ class TrasladosController extends RRHHBaseController
                 ->where('id', $validated['sucursal_destino_id'])
                 ->value('nombre');
 
-            $cargoDestinoId = $validated['cargo_destino_id'] ?? null;
-            $cargoDestino = null;
-            if ($cargoDestinoId) {
-                $cargoDestino = DB::connection('pgsql')
-                    ->table('cargos')
-                    ->where('id', $cargoDestinoId)
-                    ->value('nombre');
+            // Solo se puede mover a alguien si hay una plaza vacante en el destino
+            $plaza = \App\Services\RRHH\TrasladoService::plazaDisponible((int) $validated['plaza_destino_id'], (int) $validated['sucursal_destino_id']);
+            if (!$plaza) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No hay plaza disponible: la plaza elegida ya está ocupada, reservada por otro traslado o no pertenece a la sucursal destino.',
+                ], 422);
             }
+            $cargoDestinoId = (int) $plaza->cargo_id;
+            $cargoDestino   = $plaza->cargo_nombre;
+            $esMismaUnidad  = (int) $empData?->sucursal_id === (int) $validated['sucursal_destino_id'];
 
-            // Auto-aprobar si el creador gestiona tanto el origen como el destino
-            // (gerente con equipo en ambas sucursales, o admin/analista).
+            // Misma unidad: basta la plaza disponible. Otra unidad: la acepta la jefatura destino
+            // (se aprueba de una vez si quien lo registra también gestiona la sucursal destino, o es RRHH).
             $estado = 'pendiente';
-            if ($this->esAdminRrhh() || $this->esAnalistaRrhh()) {
+            if ($esMismaUnidad || $this->esAdminRrhh() || $this->esAnalistaRrhh()) {
                 $estado = 'aprobado';
             } else {
                 $sucursalesDelJefe = DB::connection('pgsql')
@@ -170,7 +177,8 @@ class TrasladosController extends RRHHBaseController
 
                 $todasSucursalesJefe = array_unique(array_merge($sucursalesDelJefe, $userSucursalesJefe));
 
-                if (in_array((int) $validated['sucursal_destino_id'], $todasSucursalesJefe)) {
+                $todasSucursalesJefe = array_unique(array_merge($todasSucursalesJefe, $this->getSucursalesGestionadas()));
+                if (in_array((int) $validated['sucursal_destino_id'], array_map('intval', $todasSucursalesJefe), true)) {
                     $estado = 'aprobado';
                 }
             }
@@ -186,11 +194,13 @@ class TrasladosController extends RRHHBaseController
                 'sucursal_destino_nombre'=> $sucursalDestino,
                 'cargo_destino_id'       => $cargoDestinoId,
                 'cargo_destino_nombre'   => $cargoDestino,
+                'departamento_destino_id'     => $plaza->departamento_id,
+                'departamento_destino_nombre' => $plaza->departamento_nombre,
                 'fecha_efectiva'         => $validated['fecha_efectiva'],
                 'motivo'                 => $validated['motivo'] ?? null,
                 'estado'                 => $estado,
                 'aud_usuario'            => Auth::user()->email,
-            ]);
+            ] + (\App\Services\RRHH\TrasladoService::tienePlazaDestino() ? ['plaza_destino_id' => $plaza->plaza_id] : []));
 
             // Aplicar si aprobado y la fecha efectiva ya llegó (pasada o hoy)
             if ($estado === 'aprobado' && $traslado->fecha_efectiva->lte(now())) {
@@ -203,7 +213,7 @@ class TrasladosController extends RRHHBaseController
             $detallesNotif = [
                 'Origen'         => $empData?->sucursal_nombre ?? '—',
                 'Destino'        => $sucursalDestino ?? '—',
-                'Cargo destino'  => $cargoDestino ?? '(sin cambio de cargo)',
+                'Puesto destino' => ($cargoDestino ?? '—') . ' (plaza ' . $plaza->plaza_codigo . ')',
                 'Fecha efectiva' => $traslado->fecha_efectiva->format('d/m/Y'),
                 'Estado'         => ucfirst($estado),
                 'Motivo'         => $validated['motivo'] ?? '—',
@@ -222,6 +232,9 @@ class TrasladosController extends RRHHBaseController
                     detalles:        $detallesNotif,
                     rutaFrontend:    'traslados',
                 );
+            }
+            if ($estado === 'pendiente') {
+                \App\Services\RRHH\TrasladoService::notificarJefaturaDestino($traslado, $empleadoNombreNotif, $detallesNotif);
             }
 
             return response()->json(['success' => true, 'data' => $arr[0]], 201);
@@ -246,6 +259,25 @@ class TrasladosController extends RRHHBaseController
     {
         return $this->captureAndRespond($request, function () use ($request, $id) {
             $traslado = Traslado::findOrFail($id);
+            $esRrhh = $this->esAdminRrhh() || $this->esAnalistaRrhh();
+
+            // Solo RRHH edita los datos del traslado; la jefatura destino solo acepta o rechaza
+            if (!$esRrhh && $request->hasAny(['sucursal_destino_id', 'cargo_destino_id', 'fecha_efectiva', 'motivo'])) {
+                return response()->json(['success' => false, 'message' => 'Solo RRHH puede modificar un traslado.'], 403);
+            }
+            if ($request->filled('estado')) {
+                if ($traslado->estado !== 'pendiente' && !$esRrhh) {
+                    return response()->json(['success' => false, 'message' => 'Este traslado ya fue resuelto.'], 422);
+                }
+                $gestionaDestino = in_array((int) $traslado->sucursal_destino_id, array_map('intval', $this->getSucursalesGestionadas()), true);
+                if (!$esRrhh && !$gestionaDestino) {
+                    return response()->json(['success' => false, 'message' => 'El traslado lo acepta la jefatura de la sucursal destino.'], 403);
+                }
+                if ($request->input('estado') === 'aprobado' && \App\Services\RRHH\TrasladoService::tienePlazaDestino() && $traslado->plaza_destino_id
+                    && !\App\Services\RRHH\TrasladoService::plazaDisponible((int) $traslado->plaza_destino_id, (int) $traslado->sucursal_destino_id, (int) $traslado->id)) {
+                    return response()->json(['success' => false, 'message' => 'La plaza del traslado ya no está disponible; no se puede aceptar.'], 422);
+                }
+            }
 
             $validated = $request->validate([
                 'sucursal_destino_id' => 'sometimes|integer',
@@ -305,128 +337,6 @@ class TrasladosController extends RRHHBaseController
      */
     private function aplicarTraslado(\App\Models\RRHH\Traslado $traslado): void
     {
-        $pgsql   = DB::connection('pgsql');
-        $updates = ['updated_at' => now()];
-
-        $esCambioDePlaza = $traslado->sucursal_origen_id &&
-            (int) $traslado->sucursal_origen_id === (int) $traslado->sucursal_destino_id;
-
-        // ── Cargo, sucursal y departamento ─────────────────────────────────
-        if ($esCambioDePlaza) {
-            if ($traslado->cargo_destino_id) {
-                $updates['cargo_id'] = $traslado->cargo_destino_id;
-            }
-        } else {
-            $updates['sucursal_id'] = $traslado->sucursal_destino_id;
-            if ($traslado->cargo_destino_id) {
-                $updates['cargo_id'] = $traslado->cargo_destino_id;
-            }
-
-            // Actualizar departamento para que el organigrama refleje el traslado
-            if ($traslado->departamento_destino_id) {
-                $updates['departamento_id'] = $traslado->departamento_destino_id;
-            } else {
-                // Buscar el departamento de la sucursal destino; si hay exactamente uno, asignarlo
-                $deptDestino = $pgsql->table('departamentos')
-                    ->where('sucursal_id', $traslado->sucursal_destino_id)
-                    ->where('activo', true)
-                    ->pluck('id');
-
-                if ($deptDestino->count() === 1) {
-                    $updates['departamento_id'] = $deptDestino->first();
-                } else {
-                    // Múltiples departamentos en destino: limpiar para que no quede en dept incorrecto
-                    $updates['departamento_id'] = null;
-                }
-            }
-        }
-
-        // ── Plazas ──────────────────────────────────────────────────────────
-        $empleado = $pgsql->table('empleados')
-            ->where('id', $traslado->empleado_id)
-            ->first();
-
-        $motivo = $esCambioDePlaza ? 'cambio_de_plaza' : 'traslado';
-
-        // Cerrar historial de plaza origen y liberar plaza si cambia de sucursal/dept
-        $plazaOrigenId = $empleado?->plaza_id ?? null;
-
-        if ($plazaOrigenId) {
-            $pgsql->table('plaza_historial')
-                ->where('plaza_id', $plazaOrigenId)
-                ->where('empleado_id', $traslado->empleado_id)
-                ->whereNull('fecha_fin')
-                ->update([
-                    'fecha_fin'     => $traslado->fecha_efectiva,
-                    'motivo_salida' => $motivo,
-                    'updated_at'    => now(),
-                ]);
-
-            // Si cambia de sucursal, liberar la plaza origen (no sigue ahí)
-            if (!$esCambioDePlaza) {
-                $updates['plaza_id'] = null;
-                $pgsql->table('plazas')
-                    ->where('id', $plazaOrigenId)
-                    ->update(['estado' => 'vacante', 'updated_at' => now()]);
-            }
-        }
-
-        // Buscar plaza vacante en destino: match por nombre de cargo
-        // (tolerante a cargo_id duplicados donde mismo nombre tiene distintos IDs)
-        if ($traslado->cargo_destino_id) {
-            $cargoNombre = $pgsql->table('cargos')
-                ->where('id', $traslado->cargo_destino_id)
-                ->value('nombre');
-
-            if ($cargoNombre) {
-                $q = $pgsql->table('plazas as p')
-                    ->join('departamentos as d', 'd.id', '=', 'p.departamento_id')
-                    ->join('cargos as cg', 'cg.id', '=', 'p.cargo_id')
-                    ->leftJoin('empleados as e', fn($j) =>
-                        $j->on('e.plaza_id', '=', 'p.id')->where('e.activo', true))
-                    ->where('cg.nombre', $cargoNombre)
-                    ->where('p.activo', true)
-                    ->whereNull('e.id');
-
-                if ($traslado->departamento_destino_id) {
-                    $q->where('p.departamento_id', $traslado->departamento_destino_id);
-                } else {
-                    $q->where('d.sucursal_id', $traslado->sucursal_destino_id);
-                }
-
-                $plazaDestino = $q->orderBy('p.id')->select('p.id')->first();
-
-                if ($plazaDestino) {
-                    $updates['plaza_id'] = $plazaDestino->id;
-
-                    // En cambio de plaza dentro de la misma sucursal, liberar la plaza origen
-                    if ($esCambioDePlaza && $plazaOrigenId && $plazaOrigenId !== $plazaDestino->id) {
-                        $pgsql->table('plazas')
-                            ->where('id', $plazaOrigenId)
-                            ->update(['estado' => 'vacante', 'updated_at' => now()]);
-                    }
-
-                    $pgsql->table('plazas')
-                        ->where('id', $plazaDestino->id)
-                        ->update(['estado' => 'ocupada', 'updated_at' => now()]);
-
-                    $pgsql->table('plaza_historial')->insert([
-                        'plaza_id'       => $plazaDestino->id,
-                        'empleado_id'    => $traslado->empleado_id,
-                        'motivo_entrada' => $motivo,
-                        'fecha_inicio'   => $traslado->fecha_efectiva,
-                        'aud_usuario'    => $traslado->aud_usuario ?? 'sistema',
-                        'created_at'     => now(),
-                        'updated_at'     => now(),
-                    ]);
-                }
-            }
-        }
-
-        $pgsql->table('empleados')
-            ->where('id', $traslado->empleado_id)
-            ->update($updates);
-
-        $traslado->update(['aplicado_at' => now()]);
+        \App\Services\RRHH\TrasladoService::aplicar($traslado);
     }
 }
