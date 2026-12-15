@@ -195,7 +195,7 @@ class CentroReportesController extends Controller
                 ->groupBy('pl.empleado_id')->selectRaw('pl.empleado_id, SUM(pl.salario_neto) AS liquido')->pluck('liquido', 'empleado_id'),
             'honorarios' => DB::connection('rrhh')->table('planilla_sp_lineas as l')
                 ->join('planillas_sp as p', 'p.id', '=', 'l.planilla_sp_id')
-                ->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $q)
+                ->where('p.anio', $anio)->where('p.mes', $mes)->where('p.quincena', $q)->whereNotNull('l.empleado_id')
                 ->groupBy('l.empleado_id')->selectRaw('l.empleado_id, SUM(l.liquido) AS liquido')->pluck('liquido', 'empleado_id'),
             // La propina que se paga en esta quincena es la de las ventas de la quincena anterior
             'propinas' => DB::connection('rrhh')->table('propina_detalles as d')
@@ -391,7 +391,7 @@ class CentroReportesController extends Controller
         $periodo = ($datos['quincena'] == 1 ? '1a' : '2a') . " quincena {$meses[$datos['mes'] - 1]} {$datos['anio']}";
         $remesa  = DB::connection('rrhh')->table('remesas_banco')
             ->where(['tipo' => $datos['tipo'], 'anio' => $datos['anio'], 'mes' => $datos['mes'], 'quincena' => $datos['quincena']])->first();
-        $doc = $remesa ? (string) $remesa->numero : '';
+        $doc = (string) ($remesa->numero ?? $datos['correlativo']);
 
         $filas = collect($datos['filas']);
         $trans = $filas->filter(fn ($r) => $r['forma_pago'] === 'Transferencia' && $r['numero_cuenta'] !== '');
