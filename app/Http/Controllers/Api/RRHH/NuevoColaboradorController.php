@@ -271,6 +271,11 @@ class NuevoColaboradorController extends RRHHBaseController
                 'prueba_fecha_fin'      => 'nullable|date|after_or_equal:prueba_fecha_inicio',
             ]);
 
+            // Plazas fijas: solo el administrador de RRHH; los demás contratan en plazas temporales
+            if (($data['nueva_plaza_tipo'] ?? null) === 'permanente' && !$this->esAdminRrhh()) {
+                return response()->json(['success' => false, 'message' => 'Las plazas fijas solo las crea el administrador de RRHH. Usa una plaza temporal.', 'errors' => ['nueva_plaza_tipo' => ['Solo el administrador de RRHH crea plazas fijas.']]], 422);
+            }
+
             // ── 1. Validaciones de unicidad (antes de abrir transacciones) ─
             $errores = [];
 
