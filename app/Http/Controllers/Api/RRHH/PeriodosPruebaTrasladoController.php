@@ -32,6 +32,12 @@ class PeriodosPruebaTrasladoController extends RRHHBaseController
 
         $periodos = $query->get();
         $data = $this->enrichWithEmpleadoData($periodos->toArray());
+        foreach ($data as &$d) {
+            $d['plaza_disponible'] = ($d['estado'] ?? null) === 'activo'
+                ? $this->plazaVacante((int) $d['cargo_prueba_id'], (int) $d['sucursal_prueba_id']) !== null
+                : null;
+        }
+        unset($d);
 
         return response()->json(['success' => true, 'data' => $data]);
     }
@@ -114,6 +120,11 @@ class PeriodosPruebaTrasladoController extends RRHHBaseController
                 'Fecha fin'        => \Carbon\Carbon::parse($fechaFin)->format('d/m/Y'),
                 'Motivo'           => $validated['motivo'] ?? '—',
             ];
+            // La prueba no exige plaza, pero se advierte: al aprobarla solo se hace el cambio si hay plaza vacante
+            $hayPlaza = $this->plazaVacante((int) $validated['cargo_prueba_id'], (int) $validated['sucursal_prueba_id']) !== null;
+            $advertencia = $hayPlaza ? null
+                : "Hoy no hay plaza vacante de {$cargoPrueba} en {$sucursalPrueba}. La prueba se registra, pero al finalizar solo se podrá hacer el cambio si para entonces hay plaza disponible; si no, regresa a su puesto anterior.";
+            if ($advertencia) $detallesNotif['Plaza'] = 'Sin plaza vacante por ahora';
 
             $this->notificarAdminsRrhh(
                 tipo:           'Período de Prueba',
@@ -122,7 +133,8 @@ class PeriodosPruebaTrasladoController extends RRHHBaseController
                 rutaFrontend:   'traslados',
             );
 
-            return response()->json(['success' => true, 'data' => $arr[0]], 201);
+            $arr[0]['plaza_disponible'] = $hayPlaza;
+            return response()->json(['success' => true, 'data' => $arr[0], 'advertencia' => $advertencia], 201);
         });
     }
 
@@ -147,35 +159,43 @@ class PeriodosPruebaTrasladoController extends RRHHBaseController
                 'notas'         => 'nullable|string|max:1000',
             ]);
 
-            // Verificar plazas disponibles si se aprueba (advertencia, no bloqueo)
+            // Aprobado: el cambio se hace con un traslado al día siguiente, solo si hay plaza vacante.
+            // Hasta el traslado la persona conserva su plaza anterior (no se libera antes).
             $advertenciaPlazas = null;
+            $trasladoId = null;
             if ($validated['decision'] === 'aprobado') {
-                $plazasDisponibles = DB::connection('pgsql')
-                    ->table('plazas as p')
-                    ->join('departamentos as d', 'd.id', '=', 'p.departamento_id')
-                    ->leftJoin('empleados as e', fn($j) =>
-                        $j->on('e.plaza_id', '=', 'p.id')->where('e.activo', true))
-                    ->where('p.cargo_id', $periodo->cargo_prueba_id)
-                    ->where('d.sucursal_id', $periodo->sucursal_prueba_id)
-                    ->where('p.activo', true)
-                    ->whereNull('e.id')
-                    ->count();
-
-                if ($plazasDisponibles === 0) {
-                    $advertenciaPlazas = "No hay plazas vacantes para el cargo \"{$periodo->cargo_prueba_nombre}\" en {$periodo->sucursal_prueba_nombre}. El empleado fue aprobado igualmente.";
+                $plaza = $this->plazaVacante((int) $periodo->cargo_prueba_id, (int) $periodo->sucursal_prueba_id);
+                if (!$plaza) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "No hay plaza vacante de {$periodo->cargo_prueba_nombre} en {$periodo->sucursal_prueba_nombre}: no se puede hacer el cambio. Si no se libera una plaza, la persona regresa a su puesto anterior (marca la prueba como no aprobada).",
+                    ], 422);
                 }
-
-                // Aplicar: actualizar cargo (y sucursal si es diferente) del empleado
-                $updates = ['cargo_id' => $periodo->cargo_prueba_id, 'updated_at' => now()];
-                if ($periodo->sucursal_prueba_id && $periodo->sucursal_prueba_id !== $periodo->sucursal_origen_id) {
-                    $updates['sucursal_id'] = $periodo->sucursal_prueba_id;
-                }
-                DB::connection('pgsql')
-                    ->table('empleados')
-                    ->where('id', $periodo->empleado_id)
-                    ->update($updates);
+                $emp = DB::connection('pgsql')->table('empleados as e')->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+                    ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')->where('e.id', $periodo->empleado_id)
+                    ->first(['e.sucursal_id', 's.nombre as sucursal', 'e.cargo_id', 'c.nombre as cargo']);
+                $manana = now('America/El_Salvador')->addDay()->toDateString();
+                $tr = \App\Models\RRHH\Traslado::create([
+                    'empleado_id'             => $periodo->empleado_id,
+                    'solicitado_por_id'       => $periodo->solicitado_por_id,
+                    'sucursal_origen_id'      => $emp?->sucursal_id,
+                    'sucursal_origen_nombre'  => $emp?->sucursal,
+                    'cargo_origen_id'         => $emp?->cargo_id,
+                    'cargo_origen_nombre'     => $emp?->cargo,
+                    'sucursal_destino_id'     => $periodo->sucursal_prueba_id,
+                    'sucursal_destino_nombre' => $periodo->sucursal_prueba_nombre,
+                    'cargo_destino_id'        => $plaza->cargo_id,
+                    'cargo_destino_nombre'    => $plaza->cargo_nombre,
+                    'departamento_destino_id'     => $plaza->departamento_id,
+                    'departamento_destino_nombre' => $plaza->departamento_nombre,
+                    'fecha_efectiva'          => $manana,
+                    'motivo'                  => 'Período de prueba aprobado' . (!empty($validated['notas']) ? ': ' . $validated['notas'] : ''),
+                    'estado'                  => 'aprobado',
+                    'aud_usuario'             => Auth::user()->email,
+                ] + (\App\Services\RRHH\TrasladoService::tienePlazaDestino() ? ['plaza_destino_id' => $plaza->plaza_id] : []));
+                $trasladoId = $tr->id;
+                $advertenciaPlazas = "Aprobado: el cambio a {$plaza->cargo_nombre} (plaza {$plaza->plaza_codigo}) se aplica el " . \Carbon\Carbon::parse($manana)->format('d/m/Y') . '.';
             }
-
             $periodo->update([
                 'estado'        => $validated['decision'],
                 'decision_notas'=> $validated['notas'] ?? null,
@@ -262,6 +282,30 @@ class PeriodosPruebaTrasladoController extends RRHHBaseController
             ->get();
 
         return response()->json(['success' => true, 'data' => $cargos]);
+    }
+
+    /**
+     * Plaza vacante del puesto en la sucursal (tolerante a cargos con el mismo nombre),
+     * sin las plazas reservadas por traslados pendientes o por aplicar.
+     */
+    private function plazaVacante(int $cargoId, int $sucursalId): ?object
+    {
+        $pg = DB::connection('pgsql');
+        $nombre = $pg->table('cargos')->where('id', $cargoId)->value('nombre');
+        if (!$nombre || !$sucursalId) return null;
+        return $pg->table('plazas as p')
+            ->join('departamentos as d', 'd.id', '=', 'p.departamento_id')
+            ->join('cargos as c', 'c.id', '=', 'p.cargo_id')
+            ->leftJoin('empleados as e', fn ($j) => $j->on('e.plaza_id', '=', 'p.id')->where('e.activo', true))
+            ->where('c.nombre', $nombre)
+            ->where('d.sucursal_id', $sucursalId)
+            ->where('p.activo', true)
+            ->where(fn ($q) => $q->whereNull('p.fecha_fin')->orWhere('p.fecha_fin', '>=', now()->toDateString()))
+            ->whereNull('e.id')
+            ->whereNotIn('p.id', \App\Services\RRHH\TrasladoService::plazasReservadas())
+            ->orderBy('p.id')
+            ->first(['p.id as plaza_id', 'p.codigo as plaza_codigo', 'c.id as cargo_id', 'c.nombre as cargo_nombre',
+                     'd.id as departamento_id', 'd.nombre as departamento_nombre']);
     }
 
     /**
