@@ -695,14 +695,11 @@ class PlanillaSalariosService
         foreach ($empleados as $e) {
             $id = (int) $e['id'];
             $desde = null;
-            // Nunca antes de la fecha de ingreso (una prueba vieja o una fecha fijada antes no debe adelantarla)
-            $ingreso = !empty($e['fecha_ingreso']) ? Carbon::parse($e['fecha_ingreso'])->toDateString() : null;
             if (isset($pruebas[$id])) {
                 $p = $pruebas[$id];
                 if (!empty($p->fecha_inicio_salarios)) {
                     // Fecha fijada por RRHH: manda sobre la regla de prueba
                     $desde = Carbon::parse($p->fecha_inicio_salarios)->toDateString();
-                    if ($ingreso && $ingreso > $desde) $desde = $ingreso;
                     if ($desde > $fin)     $mapa[$id] = null;
                     elseif ($desde > $ini) $mapa[$id] = $desde;
                     continue;
@@ -712,8 +709,8 @@ class PlanillaSalariosService
                     $desde = Carbon::parse($p->fecha_fin_estimada)->addDay()->toDateString();
                 }
             }
-            if ($ingreso && ($desde === null || $ingreso > $desde)) {
-                $desde = $ingreso;
+            if ($desde === null && !empty($e['fecha_ingreso'])) {
+                $desde = Carbon::parse($e['fecha_ingreso'])->toDateString();
             }
             if ($desde === null) continue;
             if ($desde > $fin)      $mapa[$id] = null;
