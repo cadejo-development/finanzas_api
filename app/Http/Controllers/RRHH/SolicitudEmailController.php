@@ -179,7 +179,8 @@ class SolicitudEmailController extends Controller
     private function procesarDespidoAprobado(Desvinculacion $desvinculacion): void
     {
         try {
-            if ($desvinculacion->fecha_efectiva <= now()->toDateString()) {
+            // fecha_efectiva = último día a laborar: se inactiva a partir del día siguiente
+            if (\Carbon\Carbon::parse($desvinculacion->fecha_efectiva)->toDateString() < now('America/El_Salvador')->toDateString()) {
                 DB::connection('pgsql')
                     ->table('empleados')
                     ->where('id', $desvinculacion->empleado_id)

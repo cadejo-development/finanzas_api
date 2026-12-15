@@ -53,7 +53,7 @@ class InactivarEmpleadosDesvinculados extends Command
 
     public function handle(): int
     {
-        $hoy    = now()->toDateString();
+        $hoy    = now('America/El_Salvador')->toDateString();
         $dryRun = $this->option('dry-run');
 
         $this->barridoUsuariosDeBajas($dryRun);
@@ -78,7 +78,7 @@ class InactivarEmpleadosDesvinculados extends Command
             ->table('desvinculaciones as dv')
             ->select('dv.id', 'dv.empleado_id', 'dv.tipo', 'dv.fecha_efectiva',
                      'dv.empleado_nombre')
-            ->where('dv.fecha_efectiva', '<=', $hoy)
+            ->where('dv.fecha_efectiva', '<', $hoy) // fecha_efectiva = último día laborado: se inactiva al día siguiente
             ->whereIn('dv.empleado_id', $activosIds)
             ->where(function ($q) {
                 $q->whereNull('dv.estado')

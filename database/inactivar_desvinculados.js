@@ -29,7 +29,7 @@ const cfgRrhh = {
 };
 
 async function main() {
-  const hoy = new Date().toISOString().slice(0, 10);
+  const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
 
   if (DRY_RUN) console.log('⚠ Modo --dry-run: no se realizarán cambios');
   console.log(`\n=== Inactivar Empleados Desvinculados (${hoy}) ===\n`);
@@ -55,9 +55,9 @@ async function main() {
     const pendRes = await rrhh.query(`
       SELECT id, empleado_id, tipo, fecha_efectiva::text, empleado_nombre
       FROM desvinculaciones
-      WHERE fecha_efectiva <= $1
+      WHERE fecha_efectiva < $1  -- último día laborado: se inactiva al día siguiente
         AND empleado_id = ANY($2)
-        AND (estado IS NULL OR estado NOT IN ('pendiente_gerencia_ops', 'retractada'))
+        AND (estado IS NULL OR estado NOT IN ('pendiente_gerencia_ops', 'retractada', 'rechazado'))
       ORDER BY fecha_efectiva
     `, [hoy, activosIds]);
 
