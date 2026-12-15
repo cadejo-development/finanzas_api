@@ -27,7 +27,7 @@ use Illuminate\Support\Facades\URL;
 abstract class RRHHBaseController extends Controller
 {
     // ID del sistema RRHH en la tabla systems/roles
-    private const RRHH_SYSTEM_ID = 5;
+    protected const RRHH_SYSTEM_ID = 5;
 
     /**
      * Devuelve el usuario "efectivo" para filtrar datos:
