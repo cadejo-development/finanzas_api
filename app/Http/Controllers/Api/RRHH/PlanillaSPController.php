@@ -218,7 +218,7 @@ class PlanillaSPController extends RRHHBaseController
 
             $inicioQ = Carbon::parse($fechaInicioQ);
             $finQ    = Carbon::parse($fechaFinQ);
-            $diasQ   = $inicioQ->diffInDays($finQ) + 1; // 15 para Q1, variable para Q2
+            $diasQ   = $this->dias30($inicioQ, $finQ); // 15 para Q1, variable para Q2
 
             // Permisos e incapacidades del período de pago
             $diasPermisoMap     = $this->getPermisosMapSP($empIds, $inicioQ, $finQ);
@@ -263,6 +263,9 @@ class PlanillaSPController extends RRHHBaseController
                     // hasta el fin del periodo de prueba (o fin Q si termina después)
                     $fechaIng        = Carbon::parse($ing->fecha_ingreso);
                     $inicioEfectiva  = $fechaIng->gt($inicioQ) ? $fechaIng->copy() : $inicioQ->copy();
+                    if ($this->noPagadoEnAnterior($planilla, (int) $ing->empleado_id, $fechaIng)) {
+                        $inicioEfectiva = $fechaIng->copy(); // ingresó en la quincena anterior y no se le pagó
+                    }
                     $fechaFinPrueba  = isset($fechaFinPruebaMap[$ing->empleado_id])
                         ? Carbon::parse($fechaFinPruebaMap[$ing->empleado_id])
                         : $finQ;
@@ -276,7 +279,7 @@ class PlanillaSPController extends RRHHBaseController
                         }
                     }
 
-                    $diasPeriodo     = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
+                    $diasPeriodo     = $this->dias30($inicioEfectiva, $finEfectiva);
 
                     if ($diasPeriodo <= 0) continue; // salió antes de trabajar en esta quincena
 
@@ -705,7 +708,7 @@ class PlanillaSPController extends RRHHBaseController
 
             $inicioQ = Carbon::parse($fechaInicioQ);
             $finQ    = Carbon::parse($fechaFinQ);
-            $diasQ   = $inicioQ->diffInDays($finQ) + 1;
+            $diasQ   = $this->dias30($inicioQ, $finQ);
             [$trabDesde, $trabHasta] = $this->periodoTrabajo((int) $planilla->anio, (int) $planilla->mes, (int) $planilla->quincena);
 
             DB::connection('rrhh')->beginTransaction();
@@ -787,7 +790,7 @@ class PlanillaSPController extends RRHHBaseController
                         }
                     }
 
-                    $diasPeriodo = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
+                    $diasPeriodo = $this->dias30($inicioEfectiva, $finEfectiva);
 
                     if ($diasPeriodo <= 0) continue; // salió antes de trabajar en esta quincena
 
@@ -910,6 +913,9 @@ class PlanillaSPController extends RRHHBaseController
 
                         $fechaIng       = Carbon::parse($ing->fecha_ingreso);
                         $inicioEfectiva = $fechaIng->gt($inicioQ) ? $fechaIng->copy() : $inicioQ->copy();
+                        if ($this->noPagadoEnAnterior($planilla, (int) $ing->empleado_id, $fechaIng)) {
+                            $inicioEfectiva = $fechaIng->copy(); // ingresó en la quincena anterior y no se le pagó
+                        }
                         $fechaFinPrueba = isset($fechaFinPruebaMap[$ing->empleado_id])
                             ? Carbon::parse($fechaFinPruebaMap[$ing->empleado_id])
                             : $finQ;
@@ -922,7 +928,7 @@ class PlanillaSPController extends RRHHBaseController
                             }
                         }
 
-                        $diasPeriodo     = max(0, $inicioEfectiva->diffInDays($finEfectiva) + 1);
+                        $diasPeriodo     = $this->dias30($inicioEfectiva, $finEfectiva);
 
                         if ($diasPeriodo <= 0) continue; // salió antes de trabajar en esta quincena
                         $diasPermiso     = min($diasPermisoMap[$ing->empleado_id] ?? 0, $diasPeriodo);
@@ -1072,7 +1078,7 @@ class PlanillaSPController extends RRHHBaseController
             // Días de la quincena
             $inicioQH = Carbon::parse($fechaInicioQ);
             $finQH    = Carbon::parse($fechaFinQ);
-            $diasQH   = $inicioQH->diffInDays($finQH) + 1;
+            $diasQH   = $this->dias30($inicioQH, $finQH);
 
             $empIdsHon = $empleados->pluck('id')->all();
 
@@ -1121,7 +1127,7 @@ class PlanillaSPController extends RRHHBaseController
                         }
                     }
 
-                    $diasPeriodo = max(0, $inicioEfectivaH->diffInDays($finEfectivaH) + 1);
+                    $diasPeriodo = $this->dias30($inicioEfectivaH, $finEfectivaH);
 
                     if ($diasPeriodo < $diasQH) {
                         $descServ .= " — {$diasPeriodo} días en período";
@@ -1210,6 +1216,40 @@ class PlanillaSPController extends RRHHBaseController
             'total_retencion'  => round($lineas->sum(fn($l) => (float) $l->retencion_isr), 2),
             'total_neto'       => round($lineas->sum(fn($l) => (float) $l->liquido), 2),
         ]);
+    }
+
+    /**
+     * Días entre dos fechas con mes comercial de 30 días (como BRILO):
+     * el día 31 no suma y el último día de febrero cuenta hasta el 30. Una quincena = 15 días.
+     */
+    private function dias30(Carbon $desde, Carbon $hasta): int
+    {
+        if ($desde->gt($hasta)) return 0;
+        $idx = function (Carbon $d, bool $esFin) {
+            $dia = $esFin && $d->day === $d->daysInMonth ? 30 : min($d->day, 30);
+            return ($d->year * 12 + $d->month) * 30 + $dia;
+        };
+        return max(0, $idx($hasta, true) - $idx($desde, false) + 1);
+    }
+
+    /**
+     * true si el empleado ingresó dentro de la quincena anterior y no tiene línea en
+     * la planilla SP de esa quincena (p. ej. ingresó el último día y la planilla ya estaba hecha):
+     * esos días se le pagan en esta.
+     */
+    private function noPagadoEnAnterior(PlanillaSP $planilla, int $empleadoId, Carbon $fechaIng): bool
+    {
+        if (!$planilla->quincena) return false;
+        $prev = Carbon::create($planilla->anio, $planilla->mes, $planilla->quincena === 1 ? 1 : 16)->subDay();
+        $pq = $prev->day <= 15 ? 1 : 2;
+        [$pIni, $pFin] = $this->rangoQuincena($prev->year, $prev->month, $pq);
+        $f = $fechaIng->toDateString();
+        if ($f < $pIni || $f > $pFin) return false;
+        $anterior = PlanillaSP::where('anio', $prev->year)->where('mes', $prev->month)->where('quincena', $pq)
+            ->when($planilla->sucursal_id, fn ($q) => $q->where('sucursal_id', $planilla->sucursal_id))
+            ->first();
+        if (!$anterior) return false;
+        return !PlanillaSPLinea::where('planilla_sp_id', $anterior->id)->where('empleado_id', $empleadoId)->exists();
     }
 
     private function rangoQuincena(int $anio, int $mes, int $q): array
