@@ -168,6 +168,9 @@ class PlanillaSPController extends RRHHBaseController
             }
 
             $ingresos = $query->get();
+            // Quien ya pasó a Salarios en esta quincena no se paga por honorarios
+            $conSal = $this->conSalariosEnPeriodo($fechaInicioQ, $fechaFinQ);
+            $ingresos = $ingresos->reject(fn ($i) => in_array((int) $i->empleado_id, $conSal, true))->values();
 
             // No cargar a quien salió (renuncia, despido o abandono) antes de iniciar la quincena
             if ($ingresos->isNotEmpty()) {
@@ -654,7 +657,9 @@ class PlanillaSPController extends RRHHBaseController
                         $q->whereNull('etp.fecha_fin')
                           ->orWhere('etp.fecha_fin', '>=', $fechaInicioQ);
                     })
-                    ->pluck('etp.empleado_id');
+                    ->pluck('etp.empleado_id')
+                    // Quien ya tiene Salarios en la quincena cobra la quincena completa allá: no va en honorarios
+                    ->diff($this->conSalariosEnPeriodo($fechaInicioQ, $fechaFinQ))->values();
 
                 $empleadosHon = DB::connection('pgsql')
                     ->table('empleados as e')
@@ -778,6 +783,9 @@ class PlanillaSPController extends RRHHBaseController
                 }
 
                 $ingresos = $queryIng->get();
+                // Quien ya pasó a Salarios en esta quincena no se paga por honorarios
+                $conSalR = $this->conSalariosEnPeriodo($fechaInicioQ, $fechaFinQ);
+                $ingresos = $ingresos->reject(fn ($i) => in_array((int) $i->empleado_id, $conSalR, true))->values();
 
                 // No cargar a quien salió (renuncia, despido o abandono) antes de iniciar la quincena
                 if ($ingresos->isNotEmpty()) {
@@ -953,7 +961,9 @@ class PlanillaSPController extends RRHHBaseController
                     $q->whereNull('etp.fecha_fin')
                       ->orWhere('etp.fecha_fin', '>=', $fechaInicioQ);
                 })
-                ->pluck('etp.empleado_id');
+                ->pluck('etp.empleado_id')
+                // Quien ya tiene Salarios en la quincena cobra la quincena completa allá: no va en honorarios
+                ->diff($this->conSalariosEnPeriodo($fechaInicioQ, $fechaFinQ))->values();
 
             $empleados = DB::connection('pgsql')
                 ->table('empleados as e')
@@ -1304,6 +1314,20 @@ class PlanillaSPController extends RRHHBaseController
             $map[$inc->empleado_id] = ($map[$inc->empleado_id] ?? 0) + $dias;
         }
         return $map;
+    }
+
+    /**
+     * Empleados con tipo Salarios vigente en algún día del período. La planilla de salarios les paga
+     * la quincena completa (desde el inicio), así que no deben ir también en honorarios.
+     */
+    private function conSalariosEnPeriodo(string $desde, string $hasta): array
+    {
+        return DB::table('empleado_tipo_planilla as etp')
+            ->join('tipo_planilla as tp', 'tp.id', '=', 'etp.tipo_planilla_id')
+            ->where('tp.slug', 'salarios')
+            ->where(fn ($q) => $q->whereNull('etp.fecha_inicio')->orWhere('etp.fecha_inicio', '<=', $hasta))
+            ->where(fn ($q) => $q->whereNull('etp.fecha_fin')->orWhere('etp.fecha_fin', '>=', $desde))
+            ->pluck('etp.empleado_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
     }
 
     /** Empleados con baja vigente (despido, renuncia, abandono) cuya fecha efectiva cae en el período. */
