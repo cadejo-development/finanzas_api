@@ -181,7 +181,10 @@ class CargosController extends Controller
         $words  = preg_split('/\s+/', mb_strtolower(trim($nombre), 'UTF-8'));
         $result = [];
         foreach ($words as $i => $word) {
-            if ($i > 0 && in_array($word, $preps)) {
+            // Siglas se conservan en mayúscula
+            if (in_array($word, ['rrhh', 'ti', 'it', 'ae', 'ae1', 'ae2', 'sbc', 'kam', 'btl'], true)) {
+                $result[] = mb_strtoupper($word, 'UTF-8');
+            } elseif ($i > 0 && in_array($word, $preps)) {
                 $result[] = $word;
             } else {
                 $result[] = mb_strtoupper(mb_substr($word, 0, 1, 'UTF-8'), 'UTF-8') . mb_substr($word, 1, null, 'UTF-8');
