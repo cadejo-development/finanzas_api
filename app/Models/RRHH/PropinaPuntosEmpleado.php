@@ -16,6 +16,7 @@ class PropinaPuntosEmpleado extends Model
 
     protected $casts = [
         'puntos_propina' => 'decimal:2',
+        'aplica_propina_override' => 'boolean',
         'fecha_desde'    => 'date',
         'fecha_hasta'    => 'date',
     ];

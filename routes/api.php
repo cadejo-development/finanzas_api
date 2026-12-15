@@ -829,6 +829,9 @@ Route::middleware(['auth:sanctum', 'role:rrhh_admin'])->group(function () {
     Route::get('rrhh/tipo-planilla/empleados',                   [TipoPlanillaController::class, 'empleados']);
     Route::get('rrhh/empleados/{id}/tipo-planilla',              [TipoPlanillaController::class, 'getEmpleado']);
     Route::put('rrhh/empleados/{id}/tipo-planilla',              [TipoPlanillaController::class, 'syncEmpleado']);
+    Route::get('rrhh/tipo-planilla/datos-faltantes',             [TipoPlanillaController::class, 'datosFaltantes']);
+    Route::get('rrhh/empleados/{id}/condiciones-pago',           [TipoPlanillaController::class, 'condiciones']);
+    Route::put('rrhh/empleados/{id}/propina',                    [TipoPlanillaController::class, 'guardarPropina']);
 });
 
 // ─── RRHH Planillas (solo rrhh_admin) ────────────────────────────────────────

@@ -67,7 +67,7 @@ class TipoPlanillaController extends Controller
         $asignados = DB::table('empleado_tipo_planilla as etp')
             ->join('tipo_planilla as tp', 'tp.id', '=', 'etp.tipo_planilla_id')
             ->where('etp.empleado_id', $empleadoId)
-            ->select('tp.id', 'tp.slug', 'tp.nombre', 'tp.descripcion', 'etp.fecha_inicio', 'etp.fecha_fin')
+            ->select('tp.id', 'tp.slug', 'tp.nombre', 'tp.descripcion', 'etp.fecha_inicio', 'etp.fecha_fin', 'etp.manual')
             ->orderBy('tp.id')
             ->get();
 
@@ -86,12 +86,21 @@ class TipoPlanillaController extends Controller
             'tipos.*.tipo_planilla_id'  => 'required|integer|exists:tipo_planilla,id',
             'tipos.*.fecha_inicio'      => 'required|date',
             'tipos.*.fecha_fin'         => 'nullable|date|after_or_equal:tipos.*.fecha_inicio',
+            'tipos.*.manual'            => 'nullable|boolean',
         ]);
 
         // Eliminar duplicados por tipo_planilla_id (quedarse con el último)
         $tiposMapa = [];
         foreach ($validated['tipos'] as $t) {
             $tiposMapa[$t['tipo_planilla_id']] = $t;
+        }
+
+        // Ajuste manual: si no se indica, se conserva el valor anterior del tipo (nuevo = manual)
+        $previos = DB::table('empleado_tipo_planilla')->where('empleado_id', $empleadoId)->pluck('manual', 'tipo_planilla_id');
+        foreach ($tiposMapa as $k => $t) {
+            $tiposMapa[$k]['manual'] = array_key_exists('manual', $t) && $t['manual'] !== null
+                ? (bool) $t['manual']
+                : (isset($previos[$k]) ? (bool) $previos[$k] : true);
         }
 
         DB::transaction(function () use ($empleadoId, $tiposMapa) {
@@ -102,6 +111,7 @@ class TipoPlanillaController extends Controller
                     'tipo_planilla_id' => $t['tipo_planilla_id'],
                     'fecha_inicio'     => $t['fecha_inicio'],
                     'fecha_fin'        => $t['fecha_fin'] ?? null,
+                    'manual'           => $t['manual'],
                     'created_at'       => now(),
                     'updated_at'       => now(),
                 ], array_values($tiposMapa))
@@ -109,5 +119,81 @@ class TipoPlanillaController extends Controller
         });
 
         return $this->getEmpleado($empleadoId);
+    }
+
+    /**
+     * GET /api/rrhh/empleados/{id}/condiciones-pago
+     * Propina vigente (por cargo o ajuste manual) y datos que le faltan para pagarle.
+     */
+    public function condiciones(int $empleadoId): JsonResponse
+    {
+        $cargoId = DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->value('cargo_id');
+        $svc = app(\App\Services\RRHH\CondicionesPagoService::class);
+        $rev = $svc->revisar([$empleadoId])[$empleadoId] ?? null;
+
+        return response()->json(['success' => true, 'data' => [
+            'propina'   => $svc->propina($empleadoId, $cargoId ? (int) $cargoId : null),
+            'faltantes' => $rev['faltantes'] ?? [],
+        ]]);
+    }
+
+    /**
+     * PUT /api/rrhh/empleados/{id}/propina  {modo: cargo|si|no, puntos?, desde, motivo?}
+     * Ajuste manual de propina: cierra el ajuste vigente y, si no es "según cargo", crea uno nuevo.
+     */
+    public function guardarPropina(int $empleadoId, Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'modo'   => 'required|in:cargo,si,no',
+            'puntos' => 'required_if:modo,si|nullable|numeric|min:0.01|max:99',
+            'desde'  => 'required|date',
+            'motivo' => 'nullable|string|max:300',
+        ]);
+        $desde = \Carbon\Carbon::parse($v['desde'])->toDateString();
+
+        DB::connection('rrhh')->transaction(function () use ($empleadoId, $v, $desde) {
+            // Ajustes que empiezan desde esa fecha se reemplazan; el vigente se cierra el día anterior
+            \App\Models\RRHH\PropinaPuntosEmpleado::where('empleado_id', $empleadoId)->where('fecha_desde', '>=', $desde)->delete();
+            \App\Models\RRHH\PropinaPuntosEmpleado::where('empleado_id', $empleadoId)
+                ->where(fn ($q) => $q->whereNull('fecha_hasta')->orWhere('fecha_hasta', '>=', $desde))
+                ->update(['fecha_hasta' => \Carbon\Carbon::parse($desde)->subDay()->toDateString(), 'updated_at' => now()]);
+
+            if ($v['modo'] !== 'cargo') {
+                \App\Models\RRHH\PropinaPuntosEmpleado::create([
+                    'empleado_id'             => $empleadoId,
+                    'puntos_propina'          => $v['modo'] === 'si' ? round((float) $v['puntos'], 2) : 0,
+                    'aplica_propina_override' => $v['modo'] === 'si',
+                    'fecha_desde'             => $desde,
+                    'fecha_hasta'             => null,
+                    'motivo'                  => $v['motivo'] ?? 'Ajuste manual desde el expediente',
+                    'registrado_por'          => \Illuminate\Support\Facades\Auth::id(),
+                ]);
+            }
+        });
+
+        return $this->condiciones($empleadoId);
+    }
+
+    /**
+     * GET /api/rrhh/tipo-planilla/datos-faltantes
+     * Empleados activos a los que les falta algún dato para pagarles según sus planillas y propina.
+     */
+    public function datosFaltantes(): JsonResponse
+    {
+        $rev = app(\App\Services\RRHH\CondicionesPagoService::class)->revisar();
+        $filas = collect($rev)->filter(fn ($r) => !empty($r['faltantes']))
+            ->map(fn ($r) => [
+                'empleado_id' => $r['empleado_id'], 'codigo' => $r['codigo'], 'apellidos' => $r['apellidos'],
+                'nombres' => $r['nombres'], 'cargo' => $r['cargo'], 'sucursal' => $r['sucursal'],
+                'planillas' => implode(', ', array_filter([$r['salarios'] ? 'Salarios' : null, $r['honorarios'] ? 'Honorarios' : null,
+                    $r['propina'] ? 'Propina' . ($r['propina_fuente'] === 'manual' ? ' (manual)' : '') : null])) ?: '—',
+                'faltan' => implode('; ', array_map(fn ($x) => $x['planilla'] . ': ' . $x['dato'], $r['faltantes'])),
+                'cantidad' => count($r['faltantes']),
+            ])
+            ->sortBy([['sucursal', 'asc'], ['apellidos', 'asc']])->values();
+
+        return response()->json(['success' => true, 'data' => [
+            'filas' => $filas, 'revisados' => count($rev), 'con_faltantes' => $filas->count(),
+        ]]);
     }
 }

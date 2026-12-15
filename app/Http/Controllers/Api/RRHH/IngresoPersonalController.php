@@ -532,10 +532,11 @@ class IngresoPersonalController extends RRHHBaseController
 
             if (!$salId || !$honId) return;
 
-            // Eliminar salarios mientras está en prueba — se recrea al aprobar
+            // Eliminar salarios mientras está en prueba — se recrea al aprobar (salvo ajuste manual de RRHH)
             DB::connection('pgsql')->table('empleado_tipo_planilla')
                 ->where('empleado_id', $empleadoId)
                 ->where('tipo_planilla_id', $salId)
+                ->where(fn ($q) => $q->whereNull('manual')->orWhere('manual', false))
                 ->delete();
 
             // Upsert honorarios
@@ -544,7 +545,9 @@ class IngresoPersonalController extends RRHHBaseController
                 ->where('tipo_planilla_id', $honId)
                 ->first();
 
-            if ($existing) {
+            if ($existing && !empty($existing->manual)) {
+                // Ajuste manual de RRHH: no se toca
+            } elseif ($existing) {
                 DB::connection('pgsql')->table('empleado_tipo_planilla')
                     ->where('id', $existing->id)
                     ->update(['fecha_inicio' => $fechaInicio->toDateString(), 'fecha_fin' => $fechaFinPrueba->toDateString(), 'updated_at' => now()]);
@@ -576,10 +579,11 @@ class IngresoPersonalController extends RRHHBaseController
 
             $fechaInicioSalarios = $fechaFinPrueba->copy()->addDay()->toDateString();
 
-            // Cerrar honorarios con la fecha fin real de la prueba
+            // Cerrar honorarios con la fecha fin real de la prueba (salvo ajuste manual de RRHH)
             DB::connection('pgsql')->table('empleado_tipo_planilla')
                 ->where('empleado_id', $empleadoId)
                 ->where('tipo_planilla_id', $honId)
+                ->where(fn ($q) => $q->whereNull('manual')->orWhere('manual', false))
                 ->update(['fecha_fin' => $fechaFinPrueba->toDateString(), 'updated_at' => now()]);
 
             // Reabrir o crear salarios desde el día siguiente al fin de prueba
@@ -588,7 +592,9 @@ class IngresoPersonalController extends RRHHBaseController
                 ->where('tipo_planilla_id', $salId)
                 ->first();
 
-            if ($existing) {
+            if ($existing && !empty($existing->manual)) {
+                // Ajuste manual de RRHH: no se toca
+            } elseif ($existing) {
                 DB::connection('pgsql')->table('empleado_tipo_planilla')
                     ->where('id', $existing->id)
                     ->update(['fecha_inicio' => $fechaInicioSalarios, 'fecha_fin' => null, 'updated_at' => now()]);
