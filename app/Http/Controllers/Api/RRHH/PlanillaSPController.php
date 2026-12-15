@@ -658,7 +658,7 @@ class PlanillaSPController extends RRHHBaseController
                           ->orWhere('etp.fecha_fin', '>=', $fechaInicioQ);
                     })
                     ->pluck('etp.empleado_id')
-                    // Quien ya tiene Salarios en la quincena cobra la quincena completa allá: no va en honorarios
+                    // Quien pasa a Salarios en esta quincena cobra la quincena completa allá: no va en honorarios
                     ->diff($this->conSalariosEnPeriodo($fechaInicioQ, $fechaFinQ))->values();
 
                 $empleadosHon = DB::connection('pgsql')
@@ -962,7 +962,7 @@ class PlanillaSPController extends RRHHBaseController
                       ->orWhere('etp.fecha_fin', '>=', $fechaInicioQ);
                 })
                 ->pluck('etp.empleado_id')
-                // Quien ya tiene Salarios en la quincena cobra la quincena completa allá: no va en honorarios
+                // Quien pasa a Salarios en esta quincena cobra la quincena completa allá: no va en honorarios
                 ->diff($this->conSalariosEnPeriodo($fechaInicioQ, $fechaFinQ))->values();
 
             $empleados = DB::connection('pgsql')
@@ -1317,17 +1317,25 @@ class PlanillaSPController extends RRHHBaseController
     }
 
     /**
-     * Empleados con tipo Salarios vigente en algún día del período. La planilla de salarios les paga
-     * la quincena completa (desde el inicio), así que no deben ir también en honorarios.
+     * Empleados que PASAN de Honorarios a Salarios dentro del período: tienen Salarios vigente en la
+     * quincena y su Honorarios termina antes del fin de la quincena. La planilla de salarios les paga
+     * la quincena completa (desde el inicio), así que no van también en honorarios.
+     * Quien tiene ambos tipos a la vez (Honorarios sigue vigente al cierre) se queda en las dos.
      */
     private function conSalariosEnPeriodo(string $desde, string $hasta): array
     {
-        return DB::table('empleado_tipo_planilla as etp')
+        $vigente = fn (string $slug) => DB::table('empleado_tipo_planilla as etp')
             ->join('tipo_planilla as tp', 'tp.id', '=', 'etp.tipo_planilla_id')
-            ->where('tp.slug', 'salarios')
-            ->where(fn ($q) => $q->whereNull('etp.fecha_inicio')->orWhere('etp.fecha_inicio', '<=', $hasta))
+            ->where('tp.slug', $slug)
+            ->where(fn ($q) => $q->whereNull('etp.fecha_inicio')->orWhere('etp.fecha_inicio', '<=', $hasta));
+        $conSalarios = $vigente('salarios')
             ->where(fn ($q) => $q->whereNull('etp.fecha_fin')->orWhere('etp.fecha_fin', '>=', $desde))
-            ->pluck('etp.empleado_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
+            ->pluck('etp.empleado_id')->map(fn ($v) => (int) $v)->unique()->all();
+        // Honorarios que sigue vigente al cierre de la quincena: tiene los dos tipos a la vez
+        $honorariosAlCierre = $vigente('honorarios')
+            ->where(fn ($q) => $q->whereNull('etp.fecha_fin')->orWhere('etp.fecha_fin', '>=', $hasta))
+            ->pluck('etp.empleado_id')->map(fn ($v) => (int) $v)->unique()->all();
+        return array_values(array_diff($conSalarios, $honorariosAlCierre));
     }
 
     /** Empleados con baja vigente (despido, renuncia, abandono) cuya fecha efectiva cae en el período. */
