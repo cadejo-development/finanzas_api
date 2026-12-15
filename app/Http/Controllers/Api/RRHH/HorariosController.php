@@ -448,7 +448,7 @@ class HorariosController extends RRHHBaseController
     /**
      * POST /rrhh/horarios/compensatorios
      * El gerente cambia horas extras de una semana por tiempo compensatorio (1 hora = 1 hora),
-     * que se descuenta del límite de 44 h de la semana siguiente.
+     * que se descuenta del límite de 44 h de una de las dos semanas siguientes (hasta 15 días después).
      */
     public function crearCompensatorio(Request $request): JsonResponse
     {
@@ -458,6 +458,7 @@ class HorariosController extends RRHHBaseController
             'mes'           => 'required|integer|min:1|max:12',
             'q'             => 'required|integer|in:1,2',
             'semana_origen' => 'required|date',
+            'semana_compensa' => 'nullable|date',
             'horas'         => 'required|numeric|min:0.25|max:44',
             'notas'         => 'nullable|string|max:500',
         ]);
@@ -478,9 +479,16 @@ class HorariosController extends RRHHBaseController
             return response()->json(['message' => 'Las horas extras de esta quincena ya fueron revisadas por Gerencia de Operaciones.'], 422);
         }
         $lun = Carbon::parse($v['semana_origen'], $tz)->startOfWeek(Carbon::MONDAY);
-        $lunComp = $lun->copy()->addWeek();
+        // El compensatorio se puede dar en la semana siguiente o en la otra (hasta 15 días después de la semana de las extras)
+        $lunComp = !empty($v['semana_compensa'])
+            ? Carbon::parse($v['semana_compensa'], $tz)->startOfWeek(Carbon::MONDAY)
+            : $lun->copy()->addWeek();
+        $semanasDif = (int) round($lun->diffInDays($lunComp, false) / 7);
+        if ($semanasDif < 1 || $semanasDif > 2) {
+            return response()->json(['message' => 'El tiempo compensatorio se da en una de las dos semanas siguientes a la de las horas extras (hasta 15 días después).'], 422);
+        }
         if ($hoy->gt($lunComp->copy()->addDays(6))) {
-            return response()->json(['message' => 'La semana siguiente ya terminó: ya no se puede dar el tiempo compensatorio.'], 422);
+            return response()->json(['message' => 'Esa semana ya terminó: ya no se puede dar el tiempo compensatorio en ella.'], 422);
         }
         $ini = Carbon::create($anio, $mes, $q === 1 ? 1 : 16, 0, 0, 0, $tz);
         $fin = $q === 1 ? Carbon::create($anio, $mes, 15, 0, 0, 0, $tz) : $ini->copy()->endOfMonth()->startOfDay();
