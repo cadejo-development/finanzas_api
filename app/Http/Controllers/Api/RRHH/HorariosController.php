@@ -51,10 +51,11 @@ class HorariosController extends RRHHBaseController
 
         if (empty($empleadoIds)) {
             return response()->json([
-                'semana_inicio' => $inicio->toDateString(),
-                'semana_fin'    => $fin->toDateString(),
-                'empleados'     => [],
-                'sucursales'    => $this->getSucursalesParaSelector(),
+                'semana_inicio'      => $inicio->toDateString(),
+                'semana_fin'         => $fin->toDateString(),
+                'empleados'          => [],
+                'sucursales'         => $this->getSucursalesParaSelector(),
+                'puede_editar_pasado' => $this->esAdminRrhh() || $this->tieneOverrideHorarios(),
             ]);
         }
 
@@ -115,10 +116,11 @@ class HorariosController extends RRHHBaseController
         });
 
         return response()->json([
-            'semana_inicio' => $inicio->toDateString(),
-            'semana_fin'    => $fin->toDateString(),
-            'empleados'     => $resultado->values(),
-            'sucursales'    => $this->getSucursalesParaSelector(),
+            'semana_inicio'      => $inicio->toDateString(),
+            'semana_fin'         => $fin->toDateString(),
+            'empleados'          => $resultado->values(),
+            'sucursales'         => $this->getSucursalesParaSelector(),
+            'puede_editar_pasado' => $this->esAdminRrhh() || $this->tieneOverrideHorarios(),
         ]);
     }
 
