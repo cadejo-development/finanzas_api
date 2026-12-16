@@ -717,8 +717,8 @@ class HorariosController extends RRHHBaseController
                 }
 
                 // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-                // se omite si el usuario tiene override temporal activo (vía cache)
-                if (!$this->tieneOverrideHorarios()) {
+                // se omite para rrhh_admin o cuando el usuario tiene override temporal activo
+                if (!$this->esAdminRrhh() && !$this->tieneOverrideHorarios()) {
                     $fechaTurno = Carbon::parse($row['fecha'], 'America/El_Salvador');
                     $limiteEdicion = $fechaTurno->copy()->addDay()->setTime(3, 0, 0);
                     if ($now->gt($limiteEdicion)) {
@@ -762,9 +762,9 @@ class HorariosController extends RRHHBaseController
             }
 
             // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-            // se omite si el usuario tiene override temporal activo (vía cache)
+            // se omite para rrhh_admin o cuando el usuario tiene override temporal activo
             $now = Carbon::now('America/El_Salvador');
-            if (!$this->tieneOverrideHorarios()) {
+            if (!$this->esAdminRrhh() && !$this->tieneOverrideHorarios()) {
                 $fechaTurno   = Carbon::parse($fecha, 'America/El_Salvador');
                 $limiteEdicion = $fechaTurno->copy()->addDay()->setTime(3, 0, 0);
                 if ($now->gt($limiteEdicion)) {
@@ -807,9 +807,9 @@ class HorariosController extends RRHHBaseController
             $fecha  = $validated['fecha'];
 
             // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-            // se omite si el usuario tiene override temporal activo (vía cache)
+            // se omite para rrhh_admin o cuando el usuario tiene override temporal activo
             $now = Carbon::now('America/El_Salvador');
-            if (!$this->tieneOverrideHorarios()) {
+            if (!$this->esAdminRrhh() && !$this->tieneOverrideHorarios()) {
                 $limiteEdicion = Carbon::parse($fecha, 'America/El_Salvador')->addDay()->setTime(3, 0, 0);
                 if ($now->gt($limiteEdicion)) {
                     return response()->json([
