@@ -9,6 +9,9 @@ class Vacacion extends Model
     protected $connection = 'rrhh';
     protected $table = 'vacaciones';
 
+    /** Días que se puede adelantar solicitud y goce antes del aniversario. */
+    public const DIAS_ADELANTO = 15;
+
     protected $fillable = [
         'empleado_id', 'jefe_id',
         'fecha_inicio', 'fecha_fin', 'dias',
@@ -45,6 +48,8 @@ class Vacacion extends Model
      * El período va de aniversario a aniversario según la fecha de ingreso
      * (ej. ingreso 08/08/2024 → período actual 08/08/2026–07/08/2027).
      * Una vacación cuenta en el período donde empieza, así no se juntan dos períodos.
+     * Se permite adelantar solicitud y goce hasta 15 días antes del aniversario:
+     * lo que empieza en esos 15 días cuenta en el período nuevo.
      *
      * @param  array<int>  $empleadoIds
      * @return array<int, array{inicio: ?string, fin: ?string, usados: float}>
@@ -64,11 +69,15 @@ class Vacacion extends Model
             $fi = $ingresos[$id] ?? null;
             if (!$fi) { $out[$id] = ['inicio' => null, 'fin' => null, 'usados' => 0.0]; continue; }
             $ing = \Carbon\Carbon::parse($fi, $tz)->startOfDay();
-            $ini = $ing->copy()->year($hoy->year);
-            if ($ini->gt($hoy)) $ini->subYear();
+            $ref = $hoy->copy()->addDays(self::DIAS_ADELANTO);
+            $ini = $ing->copy()->year($ref->year);
+            if ($ini->gt($ref)) $ini->subYear();
             if ($ini->lt($ing)) $ini = $ing->copy();
             $fin = $ini->copy()->addYear()->subDay();
-            $rangos[$id] = [$ini->toDateString(), $fin->toDateString()];
+            // Ventana de conteo: desde 15 días antes del aniversario hasta 15 días antes del siguiente
+            $desde = $ini->equalTo($ing) ? $ing->copy() : $ini->copy()->subDays(self::DIAS_ADELANTO);
+            $hasta = $ini->copy()->addYear()->subDays(self::DIAS_ADELANTO + 1);
+            $rangos[$id] = [$desde->toDateString(), $hasta->toDateString()];
             $out[$id] = ['inicio' => $ini->toDateString(), 'fin' => $fin->toDateString(), 'usados' => 0.0];
         }
         if ($rangos) {
