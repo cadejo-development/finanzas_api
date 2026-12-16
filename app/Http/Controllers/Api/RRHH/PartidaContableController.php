@@ -28,6 +28,41 @@ class PartidaContableController extends Controller
         ]);
     }
 
+    /**
+     * GET /rrhh/contabilidad/partida?tipo=honorarios|propinas&anio&mes&quincena  ·  ?tipo=aguinaldo&id
+     * Partida de las planillas que no son de salarios (vista previa).
+     */
+    public function otra(Request $request, \App\Services\RRHH\PartidaOtrasPlanillasService $otras): JsonResponse
+    {
+        return response()->json(['success' => true, 'data' => $this->generarOtra($request, $otras)]);
+    }
+
+    /** GET /rrhh/contabilidad/partida/csv (mismos parámetros) */
+    public function otraCsv(Request $request, \App\Services\RRHH\PartidaOtrasPlanillasService $otras)
+    {
+        $p = $this->generarOtra($request, $otras);
+        return response($this->svc->csv($p), 200, [
+            'Content-Type'        => 'text/csv; charset=Windows-1252',
+            'Content-Disposition' => 'attachment; filename="partida_' . $p['numero'] . '.csv"',
+        ]);
+    }
+
+    private function generarOtra(Request $request, \App\Services\RRHH\PartidaOtrasPlanillasService $otras): array
+    {
+        $v = $request->validate([
+            'tipo'     => 'required|in:honorarios,propinas,aguinaldo',
+            'anio'     => 'required_unless:tipo,aguinaldo|integer|min:2020|max:2099',
+            'mes'      => 'required_unless:tipo,aguinaldo|integer|min:1|max:12',
+            'quincena' => 'required_unless:tipo,aguinaldo|integer|in:1,2',
+            'id'       => 'required_if:tipo,aguinaldo|integer',
+        ]);
+        return match ($v['tipo']) {
+            'honorarios' => $otras->honorarios((int) $v['anio'], (int) $v['mes'], (int) $v['quincena']),
+            'propinas'   => $otras->propinas((int) $v['anio'], (int) $v['mes'], (int) $v['quincena']),
+            'aguinaldo'  => $otras->aguinaldo((int) $v['id']),
+        };
+    }
+
     /** GET /rrhh/contabilidad/config */
     public function config(): JsonResponse
     {

@@ -929,6 +929,8 @@ Route::prefix('rrhh')->middleware(['auth:sanctum', 'role:rrhh_admin,tecnico_plan
     Route::get('planillas/{id}/partida',     [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'show']);
     Route::get('planillas/{id}/partida/csv', [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'csv']);
     Route::get('contabilidad/config',        [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'config']);
+    Route::get('contabilidad/partida',       [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'otra']);
+    Route::get('contabilidad/partida/csv',   [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'otraCsv']);
     Route::put('contabilidad/config',        [\App\Http\Controllers\Api\RRHH\PartidaContableController::class, 'guardar']);
 });
 Route::prefix('rrhh/contabilidad')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,tecnico_planillas,contador', 'lectura-contador'])->group(function () {
