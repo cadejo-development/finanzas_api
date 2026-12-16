@@ -1332,12 +1332,15 @@ class PlanillaSPController extends RRHHBaseController
             ->where('tipo', 'normal')
             ->whereNotNull('hora_inicio')
             ->whereNotNull('hora_fin')
-            ->get(['empleado_id', 'hora_inicio', 'hora_fin']);
+            ->get(['empleado_id', 'fecha', 'hora_inicio', 'hora_fin']);
+        // Los días de incapacidad no se laboran: no suman nocturnidad
+        $incap = \App\Services\RRHH\PlanillaSalariosService::diasIncapacidad($empIds, $desde->toDateString(), $hasta->toDateString());
 
         $result = [];
         $toMins = fn(string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
         foreach ($horarios as $h) {
             $eid    = (int) $h->empleado_id;
+            if (isset($incap[$eid][substr((string) $h->fecha, 0, 10)])) continue;
             $inicio = $toMins($h->hora_inicio);
             $fin    = $toMins($h->hora_fin);
             if ($fin <= $inicio) $fin += 1440;

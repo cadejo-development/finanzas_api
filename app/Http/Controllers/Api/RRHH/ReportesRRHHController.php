@@ -585,6 +585,8 @@ class ReportesRRHHController extends RRHHBaseController
             return $noct;
         };
 
+        $incap = \App\Services\RRHH\PlanillaSalariosService::diasIncapacidad($empIds, $desde->toDateString(), $hasta->toDateString());
+
         // Agrupar por empleado → semana ISO → fecha → turnos
         $byEmpSemana = [];
         foreach ($horarios as $h) {
@@ -605,7 +607,8 @@ class ReportesRRHHController extends RRHHBaseController
                         $fin = $timeToMins($t->hora_fin);
                         if ($fin <= $ini) $fin += 24 * 60;
                         $totalMinSemana  += ($fin - $ini);
-                        $totalNoctSemana += $noctMins($ini, $fin);
+                        // Día de incapacidad: no se labora, no suma nocturnidad
+                        if (!isset($incap[$eid][substr((string) $t->fecha, 0, 10)])) $totalNoctSemana += $noctMins($ini, $fin);
                     }
                 }
                 $horasSemana = $totalMinSemana / 60;

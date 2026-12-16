@@ -1557,6 +1557,27 @@ class PlanillaSalariosService
         return $out;
     }
 
+    /**
+     * Días con incapacidad registrada por empleado: [empleado_id => ['Y-m-d' => true]].
+     * Esos días no se laboran: no generan nocturnidad.
+     */
+    public static function diasIncapacidad(array $empIds, string $desde, string $hasta): array
+    {
+        if (empty($empIds)) return [];
+        $out = [];
+        $rows = DB::connection('rrhh')->table('incapacidades')
+            ->whereIn('empleado_id', $empIds)
+            ->where('fecha_inicio', '<=', $hasta)
+            ->where('fecha_fin', '>=', $desde)
+            ->get(['empleado_id', 'fecha_inicio', 'fecha_fin']);
+        foreach ($rows as $r) {
+            $cur = Carbon::parse(max(substr((string) $r->fecha_inicio, 0, 10), $desde));
+            $end = Carbon::parse(min(substr((string) $r->fecha_fin, 0, 10), $hasta));
+            while ($cur->lte($end)) { $out[(int) $r->empleado_id][$cur->toDateString()] = true; $cur->addDay(); }
+        }
+        return $out;
+    }
+
     public function getNocturnidadesMap(array $empIds, int $anioP, int $mesP, int $quincenaP): array
     {
         if (empty($empIds)) return [];
@@ -1592,9 +1613,12 @@ class PlanillaSalariosService
 
         $result  = [];
         $toMins  = fn(string $t): int => (int) explode(':', $t)[0] * 60 + (int) (explode(':', $t)[1] ?? 0);
+        // Los días de incapacidad no se laboran: no suman nocturnidad
+        $incap = self::diasIncapacidad($empIds, $desdeMin, $hasta->toDateString());
 
         foreach ($horarios as $h) {
             $eid    = (int) $h->empleado_id;
+            if (isset($incap[$eid][substr((string) $h->fecha, 0, 10)])) continue;
             $inicio = $toMins($h->hora_inicio);
             $fin    = $toMins($h->hora_fin);
             if ($fin <= $inicio) $fin += 1440;

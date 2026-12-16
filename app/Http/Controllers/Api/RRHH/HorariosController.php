@@ -200,6 +200,7 @@ class HorariosController extends RRHHBaseController
         // completa y descuenta lo registrado en toda la quincena (incluye permisos/incapacidades futuros).
         $permisos  = $svc->getPermisos($ids, $ini, $fin);
         $incaps    = $svc->getIncapacidades($ids, $ini, $fin);
+        $incDiasTodos = \App\Services\RRHH\PlanillaSalariosService::diasIncapacidad($ids, $ini->toDateString(), $fin->toDateString());
         // Más las faltas de quincenas anteriores que quedaron pendientes (se marcaron después de
         // aprobar esa planilla): la planilla de esta quincena las descuenta. En el resumen de su
         // quincena original siguen apareciendo en su fecha real.
@@ -307,6 +308,7 @@ class HorariosController extends RRHHBaseController
             $incapDias = max(0, round($noTrab - $sinGoce - $misAus->count() - $misSusp->count() - $nSept, 2));
 
             // Extras (semana ISO dentro de la quincena) y nocturnidad
+            $incDias = $incDiasTodos[$eid] ?? [];
             $porSemana = []; $noct = 0; $minT = 0; $diasTurno = [];
             foreach ($turnos->get($eid, collect()) as $t) {
                 $i = $toMins($t->hora_inicio); $f = $toMins($t->hora_fin);
@@ -320,7 +322,8 @@ class HorariosController extends RRHHBaseController
                 $z1s = max($i, 19 * 60); $z1e = min($f, 24 * 60);
                 if ($z1e > $z1s) $n += $z1e - $z1s;
                 if ($f > 1440) $n += min($f, 1440 + 6 * 60) - 1440;
-                $noct += $n;
+                // Día de incapacidad: no se labora, no suma nocturnidad
+                if (!isset($incDias[substr((string) $t->fecha, 0, 10)])) $noct += $n;
             }
             $ex = $extSem[$eid] ?? ['semanas' => [], 'extras' => 0.0, 'compensadas' => 0.0, 'a_pagar' => 0.0];
             $extras = $ex['a_pagar'];
