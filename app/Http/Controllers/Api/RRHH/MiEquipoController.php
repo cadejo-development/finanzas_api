@@ -43,7 +43,7 @@ class MiEquipoController extends RRHHBaseController
 
         // Saldos de vacaciones (año actual o último)
         $saldos = $rr->table('saldos_vacaciones')->whereIn('empleado_id', $ids ?: [0])
-            ->orderByDesc('anio')->get(['empleado_id', 'dias_disponibles', 'dias_usados'])->unique('empleado_id')->keyBy('empleado_id');
+            ->orderByDesc('anio')->get(['empleado_id', 'dias_disponibles', 'dias_usados', 'dias_acumulados'])->unique('empleado_id')->keyBy('empleado_id');
 
         $equipo = collect($ids)->map(function ($id) use ($emps, $vacHoy, $incHoy, $perHoy, $ausHoy, $saldos, $hoy, $linea) {
             $e = $emps[$id];
@@ -66,7 +66,7 @@ class MiEquipoController extends RRHHBaseController
                 'cargo' => $e->cargo, 'sucursal' => $e->sucursal, 'fecha_ingreso' => $e->fecha_ingreso,
                 'estado_hoy' => $estado, 'hasta' => $hasta, 'directo' => isset($linea[$id]),
                 'proximo_derecho_vacacion' => $aniv?->toDateString(), 'anios_que_cumple' => $anios,
-                'saldo_vacaciones' => isset($saldos[$id]) ? (float) $saldos[$id]->dias_disponibles : null,
+                'saldo_vacaciones' => isset($saldos[$id]) ? max(0.0, (float) $saldos[$id]->dias_disponibles + (float) ($saldos[$id]->dias_acumulados ?? 0) - (float) $saldos[$id]->dias_usados) : null,
             ];
         })->sortBy('nombre')->values();
 
