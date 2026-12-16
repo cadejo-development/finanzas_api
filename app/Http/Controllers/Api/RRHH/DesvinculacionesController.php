@@ -126,13 +126,13 @@ class DesvinculacionesController extends RRHHBaseController
             }
 
             // Despidos: fecha_efectiva guarda el ÚLTIMO DÍA A LABORAR (hasta ahí se paga); la fecha efectiva
-            // del despido es el día siguiente. Con un día de anticipación: último día desde hoy (RRHH, cualquier fecha).
+            // del despido es el día siguiente. El último día a laborar no puede ser hoy: mínimo mañana (RRHH, cualquier fecha).
             if ($esDespido && !$esRrhh) {
                 $hoy = now('America/El_Salvador')->toDateString();
-                if (substr($validated['fecha_efectiva'], 0, 10) < $hoy) {
+                if (substr($validated['fecha_efectiva'], 0, 10) <= $hoy) {
                     return response()->json([
                         'success' => false,
-                        'message' => 'El despido debe ingresarse con al menos un día de anticipación: el último día a laborar debe ser a partir de hoy (la fecha efectiva queda para mañana).',
+                        'message' => 'El último día a laborar no puede ser hoy: debe ser a partir de mañana.',
                     ], 422);
                 }
             }
