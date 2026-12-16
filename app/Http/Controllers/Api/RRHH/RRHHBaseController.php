@@ -9,6 +9,7 @@ use App\Mail\RRHH\SolicitudAprobacion;
 use App\Models\Empleado;
 use App\Services\RRHH\SupervisorChainService;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -78,6 +79,16 @@ abstract class RRHHBaseController extends Controller
     protected function esAdminRrhh(): bool
     {
         return $this->getEffectiveUser()->hasRole('rrhh_admin', self::RRHH_SYSTEM_ID);
+    }
+
+    /**
+     * Override temporal para editar horarios de días pasados (bypass del límite 03:00 AM).
+     * Se activa vía Cache::put('horarios_override_user_{id}', true, $expiry) desde Tinker.
+     */
+    protected function tieneOverrideHorarios(): bool
+    {
+        $userId = $this->getEffectiveUser()?->id;
+        return $userId && Cache::has("horarios_override_user_{$userId}");
     }
 
     /**

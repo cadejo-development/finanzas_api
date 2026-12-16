@@ -180,8 +180,9 @@ class HorariosController extends RRHHBaseController
             'puede_ver_todos' => $this->esAdminRrhh() || $this->esAnalistaRrhh() || $this->getEffectiveUser()->hasRole('direccion'),
             'hoy' => $hoy->toDateString(),
             'extras' => self::ventanaExtras($anio, $mes, $q, $hoy) + [
-                'puede_aprobar' => ($this->esGerenciaOps() || $this->esAdminRrhh()),
-                'admin' => $this->esAdminRrhh(),
+                'puede_aprobar'      => ($this->esGerenciaOps() || $this->esAdminRrhh()),
+                'admin'              => $this->esAdminRrhh(),
+                'puede_editar_pasado' => $this->esAdminRrhh() || $this->tieneOverrideHorarios(),
             ],
         ];
         if (empty($ids)) return response()->json($base + ['empleados' => [], 'totales' => null]);
@@ -716,8 +717,8 @@ class HorariosController extends RRHHBaseController
                 }
 
                 // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-                // rrhh_admin puede editar días pasados (corrección excepcional)
-                if (!$this->esAdminRrhh()) {
+                // se omite si el usuario tiene override temporal activo (vía cache)
+                if (!$this->tieneOverrideHorarios()) {
                     $fechaTurno = Carbon::parse($row['fecha'], 'America/El_Salvador');
                     $limiteEdicion = $fechaTurno->copy()->addDay()->setTime(3, 0, 0);
                     if ($now->gt($limiteEdicion)) {
@@ -761,9 +762,9 @@ class HorariosController extends RRHHBaseController
             }
 
             // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-            // rrhh_admin puede editar días pasados (corrección excepcional)
+            // se omite si el usuario tiene override temporal activo (vía cache)
             $now = Carbon::now('America/El_Salvador');
-            if (!$this->esAdminRrhh()) {
+            if (!$this->tieneOverrideHorarios()) {
                 $fechaTurno   = Carbon::parse($fecha, 'America/El_Salvador');
                 $limiteEdicion = $fechaTurno->copy()->addDay()->setTime(3, 0, 0);
                 if ($now->gt($limiteEdicion)) {
@@ -806,9 +807,9 @@ class HorariosController extends RRHHBaseController
             $fecha  = $validated['fecha'];
 
             // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-            // rrhh_admin puede editar días pasados (corrección excepcional)
+            // se omite si el usuario tiene override temporal activo (vía cache)
             $now = Carbon::now('America/El_Salvador');
-            if (!$this->esAdminRrhh()) {
+            if (!$this->tieneOverrideHorarios()) {
                 $limiteEdicion = Carbon::parse($fecha, 'America/El_Salvador')->addDay()->setTime(3, 0, 0);
                 if ($now->gt($limiteEdicion)) {
                     return response()->json([
