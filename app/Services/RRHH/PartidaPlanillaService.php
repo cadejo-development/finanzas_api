@@ -43,15 +43,15 @@ class PartidaPlanillaService
         $acrNom  = $acrIds ? DB::connection('pgsql')->table('acreedores')->whereIn('id', $acrIds)->pluck('nombre', 'id') : collect();
 
         $mov = [];   // key => [cuenta, debe, haber, ceco, subceco, desc]
-        $add = function (string $clave, string $lado, float $monto, ?object $ceco = null, ?string $cuenta = null, ?string $desc = null) use (&$mov, $cta, &$adv) {
+        $add = function (string $clave, string $lado, float $monto, ?object $ceco = null, ?string $cuenta = null, ?string $desc = null, ?string $aux = null) use (&$mov, $cta, &$adv) {
             $monto = round($monto, 2);
             if (abs($monto) < 0.005) return;
             $c = $cuenta ?? ($cta[$clave] ?? null);
             if (!$c) { $adv["cta:$clave"] = "Falta la cuenta contable para \"$clave\"."; $c = 'SIN-CUENTA'; }
             $cc = $ceco->ceco ?? '';
             $sc = $ceco->subceco ?? '';
-            $k  = "$lado|$c|$cc|$sc|" . ($desc ?? $clave);
-            $mov[$k] ??= ['cuenta' => $c, 'clave' => $clave, 'debe' => 0.0, 'haber' => 0.0, 'ceco' => $cc, 'subceco' => $sc, 'desc' => $desc];
+            $k  = "$lado|$c|$cc|$sc|" . ($aux ?? '') . '|' . ($desc ?? $clave);
+            $mov[$k] ??= ['cuenta' => $c, 'clave' => $clave, 'debe' => 0.0, 'haber' => 0.0, 'ceco' => $cc, 'subceco' => $sc, 'desc' => $desc, 'auxiliar' => $aux];
             $mov[$k][$lado === 'D' ? 'debe' : 'haber'] += $monto;
         };
 
@@ -102,7 +102,10 @@ class PartidaPlanillaService
                 $cfg = $ctaAcr[$aid] ?? null;
                 $nom = $acrNom[$aid] ?? 'Acreedor';
                 if (!$cfg || !$cfg->cuenta) $adv["acr:$aid"] = "El acreedor \"$nom\" no tiene cuenta contable; se usó la de anticipos/préstamos a empleados.";
-                $add('ret_acreedor', 'H', abs((float) $o->monto), null, $cfg->cuenta ?? ($cta['ret_otros_desc'] ?? null), $nom);
+                // Auxiliar de BRILO del acreedor dentro de su cuenta (p. ej. cada banco en 21090403)
+                $aux = trim((string) ($cfg->auxiliar ?? '')) ?: null;
+                if ($cfg && $cfg->cuenta && !$aux && str_starts_with((string) $cfg->cuenta, '21090403')) $adv["aux:$aid"] = "El acreedor \"$nom\" no tiene código de auxiliar de BRILO.";
+                $add('ret_acreedor', 'H', abs((float) $o->monto), null, $cfg->cuenta ?? ($cta['ret_otros_desc'] ?? null), $nom, $aux);
                 $sumOrd += abs((float) $o->monto);
             }
             $resto = round((float) $l->otros_descuentos - $sumOrd, 2);
@@ -160,7 +163,7 @@ class PartidaPlanillaService
         foreach ($p['filas'] as $f) {
             fputcsv($out, [
                 $p['numero'], $p['tipo'], $p['fecha'], $p['descripcion'], 'No',
-                $f['cuenta'], $f['desc'] ?: $p['descripcion'],
+                $f['cuenta'], ($f['desc'] ?: $p['descripcion']) . (!empty($f['auxiliar']) ? " (aux. {$f['auxiliar']})" : ''),
                 number_format($f['debe'], 2, '.', ''), number_format($f['haber'], 2, '.', ''),
                 $f['ceco'], $f['subceco'], $p['numero'], '', '', '',
             ]);

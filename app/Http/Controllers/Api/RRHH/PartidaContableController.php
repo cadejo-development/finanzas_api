@@ -50,6 +50,7 @@ class PartidaContableController extends Controller
             ])->values(),
             'acreedores' => $acr->map(fn($a) => [
                 'id' => $a->id, 'nombre' => $a->nombre, 'tipo' => $a->tipo, 'cuenta' => $ctaAcr[$a->id]->cuenta ?? null,
+                'auxiliar' => $ctaAcr[$a->id]->auxiliar ?? null,
             ])->values(),
         ]]);
     }
@@ -68,10 +69,12 @@ class PartidaContableController extends Controller
             'acreedores'               => 'array',
             'acreedores.*.id'          => 'required|integer',
             'acreedores.*.cuenta'      => 'nullable|string|max:50',
+            'acreedores.*.auxiliar'    => 'nullable|string|max:50',
         ]);
         $rr = DB::connection('rrhh');
         $now = now();
-        $rr->transaction(function () use ($rr, $v, $now) {
+        $conAux = \Illuminate\Support\Facades\Schema::connection('rrhh')->hasColumn('contab_cuenta_acreedor', 'auxiliar');
+        $rr->transaction(function () use ($rr, $v, $now, $conAux) {
             foreach ($v['cuentas'] ?? [] as $c) {
                 $rr->table('contab_cuentas')->where('clave', $c['clave'])
                     ->update(['cuenta' => trim((string) ($c['cuenta'] ?? '')) ?: null, 'updated_at' => $now]);
@@ -83,9 +86,9 @@ class PartidaContableController extends Controller
                 ]);
             }
             foreach ($v['acreedores'] ?? [] as $a) {
-                $rr->table('contab_cuenta_acreedor')->updateOrInsert(['acreedor_id' => $a['id']], [
-                    'cuenta' => trim((string) ($a['cuenta'] ?? '')) ?: null, 'updated_at' => $now, 'created_at' => $now,
-                ]);
+                $fila = ['cuenta' => trim((string) ($a['cuenta'] ?? '')) ?: null, 'updated_at' => $now, 'created_at' => $now];
+                if ($conAux && array_key_exists('auxiliar', $a)) $fila['auxiliar'] = trim((string) ($a['auxiliar'] ?? '')) ?: null;
+                $rr->table('contab_cuenta_acreedor')->updateOrInsert(['acreedor_id' => $a['id']], $fila);
             }
         });
         return response()->json(['success' => true]);
