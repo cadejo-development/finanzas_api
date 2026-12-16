@@ -160,13 +160,18 @@ class VacacionesController extends RRHHBaseController
             ->keyBy('empleado_id');
 
         // Para empleados sin saldo registrado, mostrar valores por defecto
-        $data = collect($idsVisibles)->map(function ($empId) use ($saldos, $anio) {
+        // Usados = solo las vacaciones del período de aniversario vigente (no se juntan dos períodos)
+        $periodos = \App\Models\RRHH\Vacacion::usadosPeriodoVigente($idsVisibles);
+        $data = collect($idsVisibles)->map(function ($empId) use ($saldos, $anio, $periodos) {
             $saldo = $saldos[$empId] ?? null;
+            $per   = $periodos[$empId] ?? null;
             return [
                 'empleado_id'      => $empId,
                 'anio'             => $anio,
+                'periodo_inicio'   => $per['inicio'] ?? null,
+                'periodo_fin'      => $per['fin'] ?? null,
                 'dias_disponibles' => $saldo?->dias_disponibles ?? 15,
-                'dias_usados'      => $saldo?->dias_usados      ?? 0,
+                'dias_usados'      => $per ? round($per['usados'], 1) : ($saldo?->dias_usados ?? 0),
                 'dias_acumulados'  => $saldo?->dias_acumulados  ?? 0,
                 'dias_totales'     => ($saldo?->dias_disponibles ?? 15) + ($saldo?->dias_acumulados ?? 0),
             ];
