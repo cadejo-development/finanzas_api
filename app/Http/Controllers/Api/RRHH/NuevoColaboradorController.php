@@ -125,15 +125,16 @@ class NuevoColaboradorController extends RRHHBaseController
             ->where('p.activo', true)
             // Plaza temporal: disponible hasta su fecha de fin
             ->where(fn ($w) => $w->whereNull('p.fecha_fin')->orWhere('p.fecha_fin', '>=', now()->toDateString()))
-            // Estado efectivo: ocupada si el join encuentra un empleado O si p.estado ya dice ocupada
-            ->orderByRaw("CASE WHEN e.id IS NOT NULL OR p.estado != 'vacante' THEN 1 ELSE 0 END")
+            // Estado efectivo: ocupada solo si tiene un empleado activo vinculado (plaza_id es la fuente de verdad;
+            // p.estado puede quedar desactualizado, p. ej. al cambiar el puesto de la plaza)
+            ->orderByRaw("CASE WHEN e.id IS NOT NULL THEN 1 ELSE 0 END")
             ->orderBy('c.nombre')
             ->orderBy('p.codigo')
             ->select(
                 'p.id', 'p.codigo', 'p.puesto', 'p.sucursal_unidad',
                 'p.tipo_plaza', 'p.cargo_id', 'p.fecha_fin',
                 'c.nombre as cargo_nombre',
-                DB::raw("CASE WHEN e.id IS NOT NULL THEN 'ocupada' ELSE p.estado END AS estado"),
+                DB::raw("CASE WHEN e.id IS NOT NULL THEN 'ocupada' ELSE 'vacante' END AS estado"),
                 DB::raw("TRIM(COALESCE(e.nombres,'') || ' ' || COALESCE(e.apellidos,'')) AS ocupante_nombre")
             );
 
