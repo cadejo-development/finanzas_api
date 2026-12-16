@@ -52,7 +52,7 @@ class Vacacion extends Model
      * lo que empieza en esos 15 días cuenta en el período nuevo.
      *
      * @param  array<int>  $empleadoIds
-     * @return array<int, array{inicio: ?string, fin: ?string, usados: float}>
+     * @return array<int, array{inicio: ?string, fin: ?string, usados: float, programados: float}>
      */
     public static function usadosPeriodoVigente(array $empleadoIds): array
     {
@@ -67,18 +67,10 @@ class Vacacion extends Model
         $rangos = [];
         foreach ($ids as $id) {
             $fi = $ingresos[$id] ?? null;
-            if (!$fi) { $out[$id] = ['inicio' => null, 'fin' => null, 'usados' => 0.0]; continue; }
-            $ing = \Carbon\Carbon::parse($fi, $tz)->startOfDay();
-            $ref = $hoy->copy()->addDays(self::DIAS_ADELANTO);
-            $ini = $ing->copy()->year($ref->year);
-            if ($ini->gt($ref)) $ini->subYear();
-            if ($ini->lt($ing)) $ini = $ing->copy();
-            $fin = $ini->copy()->addYear()->subDay();
-            // Ventana de conteo: desde 15 días antes del aniversario hasta 15 días antes del siguiente
-            $desde = $ini->equalTo($ing) ? $ing->copy() : $ini->copy()->subDays(self::DIAS_ADELANTO);
-            $hasta = $ini->copy()->addYear()->subDays(self::DIAS_ADELANTO + 1);
-            $rangos[$id] = [$desde->toDateString(), $hasta->toDateString()];
-            $out[$id] = ['inicio' => $ini->toDateString(), 'fin' => $fin->toDateString(), 'usados' => 0.0];
+            if (!$fi) { $out[$id] = ['inicio' => null, 'fin' => null, 'usados' => 0.0, 'programados' => 0.0]; continue; }
+            $p = self::periodoDe(\Carbon\Carbon::parse($fi, $tz)->startOfDay(), $hoy);
+            $rangos[$id] = [$p['desde'], $p['hasta']];
+            $out[$id] = ['inicio' => $p['inicio'], 'fin' => $p['fin'], 'usados' => 0.0, 'programados' => 0.0];
         }
         if ($rangos) {
             $minIni = min(array_column($rangos, 0));
@@ -89,10 +81,63 @@ class Vacacion extends Model
             foreach ($rows as $r) {
                 [$i, $f] = $rangos[(int) $r->empleado_id];
                 $d = $r->fecha_inicio->toDateString();
-                if ($d >= $i && $d <= $f) $out[(int) $r->empleado_id]['usados'] += (float) $r->dias;
+                if ($d >= $i && $d <= $f) $out[(int) $r->empleado_id][$d > $hoy->toDateString() ? 'programados' : 'usados'] += (float) $r->dias;
             }
         }
         return $out;
+    }
+
+    /**
+     * Período al que pertenece una vacación que empieza en $fecha.
+     * inicio/fin = aniversario a aniversario; desde/hasta = ventana de conteo
+     * (15 días antes del aniversario hasta 15 días antes del siguiente).
+     * derecho_desde = primer día en que puede empezar a gozar (aniv. 1 − 15 días).
+     */
+    public static function periodoDe(\Carbon\Carbon $ingreso, \Carbon\Carbon $fecha): array
+    {
+        $ing = $ingreso->copy()->startOfDay();
+        $ref = $fecha->copy()->startOfDay()->addDays(self::DIAS_ADELANTO);
+        $ini = $ing->copy()->year($ref->year);
+        if ($ini->gt($ref)) $ini->subYear();
+        if ($ini->lt($ing)) $ini = $ing->copy();
+        $desde = $ini->equalTo($ing) ? $ing->copy() : $ini->copy()->subDays(self::DIAS_ADELANTO);
+        return [
+            'inicio' => $ini->toDateString(),
+            'fin'    => $ini->copy()->addYear()->subDay()->toDateString(),
+            'desde'  => $desde->toDateString(),
+            'hasta'  => $ini->copy()->addYear()->subDays(self::DIAS_ADELANTO + 1)->toDateString(),
+            'derecho_desde' => $ing->copy()->addYear()->subDays(self::DIAS_ADELANTO)->toDateString(),
+        ];
+    }
+
+    /**
+     * Valida que la vacación quepa en el saldo de SU período (según la fecha de inicio).
+     * Cuenta aprobadas y pendientes del mismo período. Devuelve el mensaje de error o null.
+     */
+    public static function validarSaldo(int $empleadoId, string $fechaInicio, float $dias, ?int $exceptId = null): ?string
+    {
+        $tz = 'America/El_Salvador';
+        $fi = \Illuminate\Support\Facades\DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->value('fecha_ingreso');
+        if (!$fi) return null;
+        $fecha = \Carbon\Carbon::parse($fechaInicio, $tz)->startOfDay();
+        $p = self::periodoDe(\Carbon\Carbon::parse($fi, $tz), $fecha);
+        $fmt = fn ($d) => \Carbon\Carbon::parse($d)->format('d/m/Y');
+        if ($fecha->toDateString() < $p['derecho_desde']) {
+            return 'Todavía no tiene derecho a vacaciones: puede tomarlas desde el ' . $fmt($p['derecho_desde']) . ' (15 días antes de cumplir 1 año).';
+        }
+        $q = self::where('empleado_id', $empleadoId)->whereIn('estado', ['aprobado', 'pendiente'])
+            ->whereBetween('fecha_inicio', [$p['desde'], $p['hasta']]);
+        if ($exceptId) $q->where('id', '<>', $exceptId);
+        $ocupados = (float) $q->sum('dias');
+        $acum = (float) (SaldoVacaciones::where('empleado_id', $empleadoId)->orderByDesc('anio')->value('dias_acumulados') ?? 0);
+        $derecho = 15 + $acum;
+        if ($ocupados + $dias > $derecho + 0.001) {
+            $quedan = max(0, $derecho - $ocupados);
+            return 'Excede el saldo del período ' . $fmt($p['inicio']) . ' – ' . $fmt($p['fin'])
+                . ': ya tiene ' . rtrim(rtrim(number_format($ocupados, 1), '0'), '.') . ' días aprobados o pendientes y le quedan '
+                . rtrim(rtrim(number_format($quedan, 1), '0'), '.') . '.';
+        }
+        return null;
     }
 
     private static function ajustarSaldo(int $empleadoId, float $dias): void

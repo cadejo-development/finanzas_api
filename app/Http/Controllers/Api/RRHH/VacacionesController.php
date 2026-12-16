@@ -52,6 +52,10 @@ class VacacionesController extends RRHHBaseController
                 ], 403);
             }
 
+            if ($msg = Vacacion::validarSaldo((int) $validated['empleado_id'], $validated['fecha_inicio'], (float) $validated['dias'])) {
+                return response()->json(['success' => false, 'message' => $msg], 422);
+            }
+
             $aprobadorId   = $this->getAprobadorPara($validated['empleado_id']) ?? $jefe->id;
             $estadoInicial = $this->estadoParaEmpleado($validated['empleado_id'], $aprobadorId);
 
@@ -116,6 +120,14 @@ class VacacionesController extends RRHHBaseController
             if (isset($validated['estado']) && $validated['estado'] !== $vacacion->estado && !$this->puedeResolver((int) $vacacion->empleado_id, $vacacion->jefe_id ? (int) $vacacion->jefe_id : null)) {
                 return response()->json(['success' => false, 'message' => 'Esta solicitud la resuelve el jefe directo del colaborador. Puedes verla, pero no aprobarla ni rechazarla.'], 403);
             }
+            $estadoFinal = $validated['estado'] ?? $vacacion->estado;
+            $cambiaFechas = isset($validated['fecha_inicio']) || isset($validated['dias']);
+            if ($estadoFinal !== 'rechazado' && ($cambiaFechas || ($estadoFinal === 'aprobado' && $vacacion->estado !== 'aprobado'))) {
+                $ini = $validated['fecha_inicio'] ?? $vacacion->fecha_inicio->toDateString();
+                if ($msg = Vacacion::validarSaldo((int) $vacacion->empleado_id, $ini, (float) ($validated['dias'] ?? $vacacion->dias), (int) $vacacion->id)) {
+                    return response()->json(['success' => false, 'message' => $msg], 422);
+                }
+            }
             $estadoAnterior = $vacacion->estado;
             $vacacion->update(array_merge($validated, ['aud_usuario' => Auth::user()->email]));
 
@@ -172,6 +184,7 @@ class VacacionesController extends RRHHBaseController
                 'periodo_fin'      => $per['fin'] ?? null,
                 'dias_disponibles' => $saldo?->dias_disponibles ?? 15,
                 'dias_usados'      => $per ? round($per['usados'], 1) : ($saldo?->dias_usados ?? 0),
+                'dias_programados' => $per ? round($per['programados'], 1) : 0,
                 'dias_acumulados'  => $saldo?->dias_acumulados  ?? 0,
                 'dias_totales'     => ($saldo?->dias_disponibles ?? 15) + ($saldo?->dias_acumulados ?? 0),
             ];

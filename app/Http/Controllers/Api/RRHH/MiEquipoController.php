@@ -67,7 +67,7 @@ class MiEquipoController extends RRHHBaseController
                 'cargo' => $e->cargo, 'sucursal' => $e->sucursal, 'fecha_ingreso' => $e->fecha_ingreso,
                 'estado_hoy' => $estado, 'hasta' => $hasta, 'directo' => isset($linea[$id]),
                 'proximo_derecho_vacacion' => $aniv?->toDateString(), 'anios_que_cumple' => $anios,
-                'saldo_vacaciones' => isset($saldos[$id]) ? max(0.0, (float) $saldos[$id]->dias_disponibles + (float) ($saldos[$id]->dias_acumulados ?? 0) - (float) ($periodosVac[$id]['usados'] ?? 0)) : null,
+                'saldo_vacaciones' => isset($saldos[$id]) ? max(0.0, (float) $saldos[$id]->dias_disponibles + (float) ($saldos[$id]->dias_acumulados ?? 0) - (float) ($periodosVac[$id]['usados'] ?? 0) - (float) ($periodosVac[$id]['programados'] ?? 0)) : null,
             ];
         })->sortBy('nombre')->values();
 
