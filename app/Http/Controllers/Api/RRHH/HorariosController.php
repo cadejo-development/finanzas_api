@@ -716,12 +716,15 @@ class HorariosController extends RRHHBaseController
                 }
 
                 // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-                $fechaTurno = Carbon::parse($row['fecha'], 'America/El_Salvador');
-                $limiteEdicion = $fechaTurno->copy()->addDay()->setTime(3, 0, 0);
-                if ($now->gt($limiteEdicion)) {
-                    return response()->json([
-                        'message' => "El horario del {$row['fecha']} ya no puede modificarse (límite: 03:00 AM del día siguiente).",
-                    ], 422);
+                // rrhh_admin puede editar días pasados (corrección excepcional)
+                if (!$this->esAdminRrhh()) {
+                    $fechaTurno = Carbon::parse($row['fecha'], 'America/El_Salvador');
+                    $limiteEdicion = $fechaTurno->copy()->addDay()->setTime(3, 0, 0);
+                    if ($now->gt($limiteEdicion)) {
+                        return response()->json([
+                            'message' => "El horario del {$row['fecha']} ya no puede modificarse (límite: 03:00 AM del día siguiente).",
+                        ], 422);
+                    }
                 }
 
                 $horario = HorarioEmpleado::updateOrCreate(
@@ -758,11 +761,14 @@ class HorariosController extends RRHHBaseController
             }
 
             // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-            $now          = Carbon::now('America/El_Salvador');
-            $fechaTurno   = Carbon::parse($fecha, 'America/El_Salvador');
-            $limiteEdicion = $fechaTurno->copy()->addDay()->setTime(3, 0, 0);
-            if ($now->gt($limiteEdicion)) {
-                abort(422, "El horario del {$fecha} ya no puede modificarse (límite: 03:00 AM del día siguiente).");
+            // rrhh_admin puede editar días pasados (corrección excepcional)
+            $now = Carbon::now('America/El_Salvador');
+            if (!$this->esAdminRrhh()) {
+                $fechaTurno   = Carbon::parse($fecha, 'America/El_Salvador');
+                $limiteEdicion = $fechaTurno->copy()->addDay()->setTime(3, 0, 0);
+                if ($now->gt($limiteEdicion)) {
+                    abort(422, "El horario del {$fecha} ya no puede modificarse (límite: 03:00 AM del día siguiente).");
+                }
             }
 
             HorarioEmpleado::where('empleado_id', $empleadoId)
@@ -800,12 +806,15 @@ class HorariosController extends RRHHBaseController
             $fecha  = $validated['fecha'];
 
             // Límite de edición: hasta las 03:00 AM del día siguiente (hora El Salvador)
-            $now           = Carbon::now('America/El_Salvador');
-            $limiteEdicion = Carbon::parse($fecha, 'America/El_Salvador')->addDay()->setTime(3, 0, 0);
-            if ($now->gt($limiteEdicion)) {
-                return response()->json([
-                    'message' => "El horario del {$fecha} ya no puede modificarse (límite: 03:00 AM del día siguiente).",
-                ], 422);
+            // rrhh_admin puede editar días pasados (corrección excepcional)
+            $now = Carbon::now('America/El_Salvador');
+            if (!$this->esAdminRrhh()) {
+                $limiteEdicion = Carbon::parse($fecha, 'America/El_Salvador')->addDay()->setTime(3, 0, 0);
+                if ($now->gt($limiteEdicion)) {
+                    return response()->json([
+                        'message' => "El horario del {$fecha} ya no puede modificarse (límite: 03:00 AM del día siguiente).",
+                    ], 422);
+                }
             }
 
             $TIPOS_MANUALES = ['normal', 'libre'];
