@@ -17,7 +17,7 @@ class ComparadorBriloController extends Controller
 {
     public function index(Request $request)
     {
-        $this->requireAdminRecetas();
+        $this->requireAcceso();
 
         $filtro    = $request->query('filtro', 'todos');
         $buscar    = trim($request->query('buscar', ''));
@@ -302,7 +302,7 @@ class ComparadorBriloController extends Controller
     // ─────────────────────────────────────────────────────────────────────────
     public function detalle(string $codigo)
     {
-        $this->requireAdminRecetas();
+        $this->requireAcceso();
 
         $codigo = strtoupper(trim($codigo));
 
@@ -549,6 +549,50 @@ class ComparadorBriloController extends Controller
         return (bool) $v;
     }
 
+    // ─────────────────────────────────────────────────────────────────────────
+    // Precios por sucursal (via botones de menú en BRILO)
+    // GET /api/compras/comparador-brilo/{codigo}/precios-sucursal
+    // ─────────────────────────────────────────────────────────────────────────
+    public function preciosSucursal(string $codigo)
+    {
+        $this->requireAcceso();
+        $codigo = strtoupper(trim($codigo));
+
+        // Cross-DB query: olComun (conexión actual) + olRestaurante (prefijo)
+        $rows = DB::connection('origen')->select("
+            SELECT
+                ar.sucId,
+                s.sucNombre,
+                s.sucCodigo,
+                tp.tprNombre AS tipo_precio,
+                pxp.preMonto AS precio
+            FROM olRestaurante.dbo.BotonesRst b
+            JOIN olRestaurante.dbo.AreasRst ar ON ar.arerstId = b.arerstId
+            JOIN dbo.Sucursales s ON s.sucId = ar.sucId
+            JOIN dbo.TiposPrecio tp ON tp.tprId = b.tprId
+            JOIN dbo.PreciosXProducto pxp ON pxp.proId = b.proId AND pxp.tprId = b.tprId
+            JOIN dbo.Productos p ON p.proId = b.proId
+            WHERE p.proCodigo = ?
+              AND b.btnrstEliminado = 0
+              AND tp.tprActivo = 1
+              AND pxp.preEliminado = 0
+              AND s.sucActiva = 1
+            ORDER BY ar.sucId
+        ", [$codigo]);
+
+        $data = collect($rows)->map(fn($r) => [
+            'suc_id'       => $r->sucId,
+            'suc_nombre'   => $r->sucNombre,
+            'suc_codigo'   => $r->sucCodigo,
+            'tipo_precio'  => $r->tipo_precio,
+            'precio'       => (float) $r->precio,
+        ])->values();
+
+        return response()->json(['data' => $data]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+
     private function requireAdminRecetas(): void
     {
         $user  = \Illuminate\Support\Facades\Auth::user();
@@ -556,5 +600,27 @@ class ComparadorBriloController extends Controller
         if (!array_intersect(['admin_compras', 'admin_recetas'], $roles)) {
             abort(403, 'No autorizado.');
         }
+    }
+
+    private function requireAcceso(): void
+    {
+        $user  = \Illuminate\Support\Facades\Auth::user();
+        $roles = $user ? $user->roles()->pluck('codigo')->toArray() : [];
+        if (!array_intersect(['admin_compras', 'admin_recetas', 'gerente_sucursal'], $roles)) {
+            abort(403, 'No autorizado.');
+        }
+    }
+
+    private function userRoles(): array
+    {
+        $user = \Illuminate\Support\Facades\Auth::user();
+        return $user ? $user->roles()->pluck('codigo')->toArray() : [];
+    }
+
+    private function esGerenteOnly(): bool
+    {
+        $roles = $this->userRoles();
+        return in_array('gerente_sucursal', $roles)
+            && !array_intersect(['admin_compras', 'admin_recetas'], $roles);
     }
 }

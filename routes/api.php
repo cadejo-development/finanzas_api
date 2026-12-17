@@ -293,6 +293,7 @@ Route::prefix('compras')->middleware(['auth:sanctum', 'view-as'])->group(functio
     Route::get('comparador-brilo',                          [ComparadorBriloController::class, 'index']);
     Route::get('comparador-brilo/{codigo}/detalle',         [ComparadorBriloController::class, 'detalle']);
     Route::get('comparador-brilo/{codigo}/historial',       [ComparadorBriloController::class, 'historial']);
+    Route::get('comparador-brilo/{codigo}/precios-sucursal', [ComparadorBriloController::class, 'preciosSucursal']);
 
     // Exportación BRILO — recetas/productos
     Route::get('export/brilo/materiales-x-producto',  [ExportBriloController::class, 'materialesXProducto']);
