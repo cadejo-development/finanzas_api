@@ -19,6 +19,8 @@ class VacacionesController extends RRHHBaseController
     public function index(): JsonResponse
     {
         $subordinadosIds = $this->getSubordinadosIds();
+        // Persona inactiva buscada por su código: también se muestra su historial
+        $subordinadosIds = array_values(array_unique(array_merge($subordinadosIds, $this->inactivoPorCodigo())));
 
         $vacaciones = Vacacion::whereIn('empleado_id', $subordinadosIds)
             ->orderByDesc('id')

@@ -440,6 +440,22 @@ abstract class RRHHBaseController extends Controller
      * Igual que getTodosEmpleadosIds() pero incluye inactivos.
      * Usado en reportes que necesitan ver desvinculados recientes.
      */
+    /**
+     * Persona inactiva buscada explícitamente por su código (?codigo=1234): su historial se puede consultar
+     * en incapacidades, permisos y vacaciones. Solo para quien ve a todo el personal (RRHH y técnico de planillas).
+     */
+    protected function inactivoPorCodigo(): array
+    {
+        $codigo = trim((string) request()->query('codigo', ''));
+        if ($codigo === '') return [];
+        $u = $this->getEffectiveUser();
+        $puede = $this->esAdminRrhh() || $this->esAnalistaRrhh() || $u->hasRole('tecnico_planillas', self::RRHH_SYSTEM_ID);
+        if (!$puede) return [];
+        return DB::connection('pgsql')->table('empleados')
+            ->where('codigo', $codigo)->where('activo', false)
+            ->pluck('id')->map(fn ($i) => (int) $i)->all();
+    }
+
     protected function getTodosEmpleadosIdsConInactivos(?string $sucursalId = null): array
     {
         $query = DB::connection('pgsql')->table('empleados');

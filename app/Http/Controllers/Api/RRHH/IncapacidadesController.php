@@ -19,6 +19,8 @@ class IncapacidadesController extends RRHHBaseController
     {
         return $this->captureAndRespond($request, function () {
             $subordinadosIds = $this->getSubordinadosIds();
+            // Persona inactiva buscada por su código: también se muestra su historial
+            $subordinadosIds = array_values(array_unique(array_merge($subordinadosIds, $this->inactivoPorCodigo())));
 
             // Incluir al propio jefe para que vea sus propias solicitudes
             try {
