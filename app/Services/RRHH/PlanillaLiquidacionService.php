@@ -242,14 +242,15 @@ class PlanillaLiquidacionService
         $debe = round(array_sum(array_column($filas, 'debe')), 2);
         $haber = round(array_sum(array_column($filas, 'haber')), 2);
         if (abs($debe - $haber) >= 0.01) $adv['cuadre'] = 'La partida no cuadra por $' . number_format($debe - $haber, 2) . '.';
-        if (!($cta['tipo_partida'] ?? null)) $adv['tipo'] = 'Falta el código de tipo de partida de BRILO (Configuración contable).';
+        $tipoPartida = $cta['tipo_partida_liquidacion'] ?? ($cta['tipo_partida'] ?? null);
+        if (!$tipoPartida) $adv['tipo'] = 'Falta el código de tipo de partida de BRILO (Configuración contable).';
 
         $meses = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
         [, $hasta] = $this->rango((int) $pl->anio, (int) $pl->mes, (int) $pl->quincena);
         return [
             'planilla'    => ['id' => $pl->id, 'anio' => $pl->anio, 'mes' => $pl->mes, 'quincena' => $pl->quincena, 'estado' => $pl->estado],
             'numero'      => sprintf('LIQ%04d%02dQ%d', $pl->anio, $pl->mes, $pl->quincena),
-            'tipo'        => $cta['tipo_partida'] ?? '',
+            'tipo'        => $tipoPartida ?? '',
             'fecha'       => Carbon::parse($hasta)->format('d/m/Y'),
             'descripcion' => 'Planilla de liquidación ' . ($pl->quincena == 1 ? '1a' : '2a') . " quincena de {$meses[$pl->mes]} {$pl->anio}",
             'filas'       => $filas,
