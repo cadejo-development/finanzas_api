@@ -191,7 +191,17 @@ class PartidaOtrasPlanillasService
         // Sub-centros de costo cuyo aguinaldo es costo de producción y no gasto
         $costo  = array_filter(array_map('trim', explode(',', (string) ($this->cta['subcecos_costo_produccion'] ?? ''))));
         $sinCeco = 0;
+        // Procuraduría (PGR): 30% retenido del aguinaldo, a la cuenta del acreedor PGR
+        $pgrAcr = DB::connection('pgsql')->table('acreedores')->where('nombre', 'ilike', '%procuradur%')->first(['id', 'nombre']);
+        $pgrCfg = $pgrAcr ? $rr->table('contab_cuenta_acreedor')->where('acreedor_id', $pgrAcr->id)->first() : null;
+        $pgrCta = $pgrCfg->cuenta ?? null;
         foreach ($lineas as $l) {
+            $pgr = (float) ($l->descuento_procuraduria ?? 0);
+            if ($pgr > 0) {
+                if (!$pgrCta) $this->adv['pgr'] = 'La Procuraduría no tiene cuenta contable (Configuración contable → acreedores).';
+                $this->cta['ret_procuraduria'] = $pgrCta ?: null;
+                $this->add('ret_procuraduria', 'H', $pgr, null, $pgrAcr->nombre ?? 'Procuraduría');
+            }
             $ceco = $cecos[$l->empleado_id] ?? null;
             if (!$ceco) $sinCeco++;
             $esCosto = $ceco && in_array((string) $ceco->subceco, $costo, true);

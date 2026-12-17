@@ -250,9 +250,11 @@ class PlanillaAguinaldoService
         // Para aguinaldo NO calculamos ISSS/AFP — están en la config pero no afectan el neto
         // La decisión final la toma el contador ajustando override por empleado si fuera necesario
 
-        $neto = $this->cc($bruto - $isr);
+        $pgr  = $this->descuentoProcuraduria((int) $emp->id, $bruto - $isr);
+        $neto = $this->cc($bruto - $isr - $pgr);
 
         return [
+            'descuento_procuraduria' => $pgr,
             'empleado_id'          => $emp->id,
             'estado'               => 'activo',
             'fecha_ingreso'        => $fechaIngreso->toDateString(),
@@ -353,12 +355,42 @@ class PlanillaAguinaldoService
         ]);
     }
 
-    /** Monto de una línea: el indicado a mano o días × salario/30. Devuelve [bruto, isr, neto]. */
-    public function montos(float $dias, float $salario, ?float $montoManual, float $exencionISR): array
+    /**
+     * Monto de una línea: el indicado a mano o días × salario/30.
+     * Devuelve [bruto, isr, neto, descuento_procuraduria].
+     */
+    public function montos(float $dias, float $salario, ?float $montoManual, float $exencionISR, ?int $empleadoId = null): array
     {
         $bruto = $montoManual !== null ? $this->cc($montoManual) : $this->cc($dias * ($salario / 30.0));
         $isr   = $this->calcularISR($bruto, $exencionISR, $salario);
-        return [$bruto, $isr, $this->cc($bruto - $isr)];
+        $pgr   = $empleadoId ? $this->descuentoProcuraduria($empleadoId, $bruto - $isr) : 0.0;
+        return [$bruto, $isr, $this->cc($bruto - $isr - $pgr), $pgr];
+    }
+
+    /** Empleados con orden de Procuraduría (PGR) activa, cargados una vez por cálculo. */
+    private ?array $idsPgr = null;
+
+    /**
+     * Procuraduría (PGR): se retiene el % configurado (30% por ley) del aguinaldo
+     * a quien tiene orden de PGR activa a la fecha de pago, y se traslada según la orden.
+     */
+    public function descuentoProcuraduria(int $empleadoId, float $base): float
+    {
+        if ($base <= 0) return 0.0;
+        if ($this->idsPgr === null) {
+            $hoy = now()->toDateString();
+            $this->idsPgr = DB::connection('pgsql')->table('ordenes_descuento as od')
+                ->join('estados_orden_descuento as e', 'e.id', '=', 'od.estado_id')
+                ->join('acreedores as a', 'a.id', '=', 'od.acreedor_id')
+                ->where('e.nombre', 'Activa')
+                ->where('a.nombre', 'ilike', '%procuradur%')
+                ->where('od.fecha_inicio', '<=', $hoy)
+                ->where(fn ($q) => $q->whereNull('od.fecha_fin')->orWhere('od.fecha_fin', '>=', $hoy))
+                ->pluck('od.empleado_id')->map(fn ($i) => (int) $i)->flip()->all();
+        }
+        if (!isset($this->idsPgr[$empleadoId])) return 0.0;
+        $pct = (float) ($this->getConfig()['aguinaldo_pct_procuraduria'] ?? 30);
+        return $this->cc($base * $pct / 100);
     }
 
     /**
@@ -447,10 +479,11 @@ class PlanillaAguinaldoService
                 : $diasCalculado;
 
             $salario = (float) $linea->salario_base;
-            [$bruto, $isr, $neto] = $this->montos((float) $diasEfectivos, $salario,
-                $linea->monto_manual !== null ? (float) $linea->monto_manual : null, $exencionISR);
+            [$bruto, $isr, $neto, $pgr] = $this->montos((float) $diasEfectivos, $salario,
+                $linea->monto_manual !== null ? (float) $linea->monto_manual : null, $exencionISR, (int) $linea->empleado_id);
 
             $linea->update([
+                'descuento_procuraduria' => $pgr,
                 'anios_antiguedad' => $aniosAntiguedad,
                 'tramo'            => $tramo,
                 'dias_calculado'   => $diasCalculado,

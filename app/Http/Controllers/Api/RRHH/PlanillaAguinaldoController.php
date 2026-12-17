@@ -185,9 +185,10 @@ class PlanillaAguinaldoController extends RRHHBaseController
             if (array_key_exists('dias_override', $validated) || array_key_exists('monto_manual', $validated)) {
                 $f = $linea->fresh();
                 $diasEfectivos = $f->dias_override !== null ? (float) $f->dias_override : (float) $f->dias_calculado;
-                [$bruto, $isr, $neto] = $this->svc->montos($diasEfectivos, (float) $f->salario_base,
-                    $f->monto_manual !== null ? (float) $f->monto_manual : null, (float) $planilla->exencion_isr);
+                [$bruto, $isr, $neto, $pgr] = $this->svc->montos($diasEfectivos, (float) $f->salario_base,
+                    $f->monto_manual !== null ? (float) $f->monto_manual : null, (float) $planilla->exencion_isr, (int) $f->empleado_id);
                 $linea->update([
+                    'descuento_procuraduria' => $pgr,
                     'aguinaldo_bruto' => $bruto,
                     'isr_aguinaldo'   => $isr,
                     'aguinaldo_neto'  => $neto,
@@ -230,7 +231,7 @@ class PlanillaAguinaldoController extends RRHHBaseController
                 return response()->json(['success' => false, 'message' => 'Empleado no encontrado.'], 422);
             }
             $salario = (float) ($emp->salario_base ?? 0);
-            [$bruto, $isr, $neto] = $this->svc->montos(0, $salario, (float) $v['monto'], (float) $planilla->exencion_isr);
+            [$bruto, $isr, $neto, $pgr] = $this->svc->montos(0, $salario, (float) $v['monto'], (float) $planilla->exencion_isr, (int) $emp->id);
             $datos = [
                 'estado'          => 'activo',
                 'manual'          => true,
@@ -239,6 +240,7 @@ class PlanillaAguinaldoController extends RRHHBaseController
                 'aguinaldo_bruto' => $bruto,
                 'isr_aguinaldo'   => $isr,
                 'aguinaldo_neto'  => $neto,
+                'descuento_procuraduria' => $pgr,
                 'override_por'    => Auth::id(),
                 'notas'           => $v['notas'] ?? 'Agregado a mano',
             ];
@@ -298,6 +300,7 @@ class PlanillaAguinaldoController extends RRHHBaseController
                 'salario_base'         => $l->salario_base,
                 'aguinaldo_bruto'      => $l->aguinaldo_bruto,
                 'isr_aguinaldo'        => $l->isr_aguinaldo,
+                'descuento_procuraduria' => $l->descuento_procuraduria,
                 'aguinaldo_neto'       => $l->aguinaldo_neto,
                 'banco'                => $cuenta?->banco,
                 'numero_cuenta'        => $cuenta?->numero_cuenta,
