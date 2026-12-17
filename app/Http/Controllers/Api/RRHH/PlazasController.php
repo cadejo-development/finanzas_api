@@ -436,7 +436,10 @@ class PlazasController extends Controller
                 'codigo'          => 'nullable|string|max:30',
                 'fecha_fin'       => 'nullable|date',
                 'tipo_plaza'      => 'nullable|in:permanente,temporal,interina',
+                'sucursal_unidad' => 'nullable|string|max:150',
             ]);
+            $unidad = trim((string) ($data['sucursal_unidad'] ?? '')) ?: null;
+            unset($data['sucursal_unidad']);
 
             if (!empty($data['fecha_fin']) && empty($data['tipo_plaza'])) $data['tipo_plaza'] = 'temporal';
 
@@ -477,6 +480,8 @@ class PlazasController extends Controller
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';
 
             $plaza = Plaza::create($data);
+            self::completarDatos($plaza, $unidad, true, true);
+            $plaza->refresh();
             $plaza->load(['cargo:id,nombre,codigo', 'departamento:id,nombre']);
 
             return response()->json($plaza, 201);
@@ -494,7 +499,10 @@ class PlazasController extends Controller
                 'codigo'          => 'nullable|string|max:30',
                 'fecha_fin'       => 'nullable|date',
                 'tipo_plaza'      => 'nullable|in:permanente,temporal,interina',
+                'sucursal_unidad' => 'nullable|string|max:150',
             ]);
+            $unidad = $request->has('sucursal_unidad') ? (trim((string) ($data['sucursal_unidad'] ?? '')) ?: null) : null;
+            unset($data['sucursal_unidad']);
 
             // Temporal ⇔ código TEMP-. Al pasar a temporal se antepone TEMP-; al volver a permanente se quita.
             if (!empty($data['fecha_fin']) && empty($data['tipo_plaza'])) $data['tipo_plaza'] = 'temporal';
@@ -508,9 +516,13 @@ class PlazasController extends Controller
             if (!$esTemp) $data['fecha_fin'] = null;
 
             $dptoAntes = $plaza->departamento_id;
+            $cargoAntes = $plaza->cargo_id;
             $antes = $plaza->only(['departamento_id', 'cargo_id', 'codigo', 'tipo_plaza', 'fecha_fin']);
+            $antes['sucursal_unidad'] = $plaza->getAttribute('sucursal_unidad');
             $data['aud_usuario'] = auth()->user()?->name ?? 'sistema';
             $plaza->update($data);
+            self::completarDatos($plaza, $unidad, (int) $dptoAntes !== (int) $plaza->departamento_id, (int) $cargoAntes !== (int) $plaza->cargo_id);
+            $plaza->refresh();
             $hist = app(\App\Services\RRHH\PlazaHistorialService::class);
             foreach ($antes as $campo => $valor) {
                 $nuevo = $plaza->$campo;
@@ -530,6 +542,42 @@ class PlazasController extends Controller
 
             return response()->json($plaza);
         });
+    }
+
+    /**
+     * Mantiene los datos descriptivos de la plaza (los que trae el catálogo original):
+     *  - puesto: nombre del cargo (si está vacío o cambió el cargo)
+     *  - sucursal_unidad: la indicada; si no, la que ya usan las plazas del departamento
+     *    (o el nombre del departamento) cuando está vacía o la plaza cambió de departamento
+     *  - fecha_creacion: fecha en que se creó la plaza en el portal, si no tiene
+     */
+    private static function completarDatos(Plaza $plaza, ?string $unidad, bool $deptoCambio, bool $cargoCambio): void
+    {
+        $db = DB::connection('pgsql');
+        $row = $db->table('plazas')->where('id', $plaza->id)->first(['puesto', 'sucursal_unidad', 'fecha_creacion', 'created_at']);
+        $upd = [];
+
+        if ($cargoCambio || !trim((string) $row->puesto)) {
+            $nom = $db->table('cargos')->where('id', $plaza->cargo_id)->value('nombre');
+            if ($nom && $nom !== $row->puesto) $upd['puesto'] = $nom;
+        }
+
+        if ($unidad !== null) {
+            if ($unidad !== $row->sucursal_unidad) $upd['sucursal_unidad'] = $unidad;
+        } elseif (($deptoCambio || !trim((string) $row->sucursal_unidad)) && $plaza->departamento_id) {
+            $tipica = $db->table('plazas')->where('departamento_id', $plaza->departamento_id)->where('id', '!=', $plaza->id)
+                ->where('activo', true)->whereNotNull('sucursal_unidad')->where('sucursal_unidad', '!=', '')
+                ->groupBy('sucursal_unidad')->orderByRaw('COUNT(*) DESC')->value('sucursal_unidad');
+            if (!$tipica) {
+                $dn = $db->table('departamentos')->where('id', $plaza->departamento_id)->value('nombre');
+                $tipica = $dn ? mb_convert_case(mb_strtolower($dn), MB_CASE_TITLE, 'UTF-8') : null;
+            }
+            if ($tipica && $tipica !== $row->sucursal_unidad) $upd['sucursal_unidad'] = $tipica;
+        }
+
+        if (!$row->fecha_creacion) $upd['fecha_creacion'] = substr((string) ($row->created_at ?: now()), 0, 10);
+
+        if ($upd) $db->table('plazas')->where('id', $plaza->id)->update($upd);
     }
 
     public function toggleActivo(int $id)
@@ -706,7 +754,7 @@ class PlazasController extends Controller
                 if ($campo === 'cargo_id') return DB::connection('pgsql')->table('cargos')->where('id', $v)->value('nombre') ?? $v;
                 return $v;
             };
-            $etiq = ['departamento_id' => 'Departamento', 'cargo_id' => 'Puesto', 'codigo' => 'Código', 'tipo_plaza' => 'Tipo', 'fecha_fin' => 'Fecha fin', 'activo' => 'Activa'];
+            $etiq = ['departamento_id' => 'Departamento', 'cargo_id' => 'Puesto', 'sucursal_unidad' => 'Unidad', 'codigo' => 'Código', 'tipo_plaza' => 'Tipo', 'fecha_fin' => 'Fecha fin', 'activo' => 'Activa'];
             $cambios = $cambios->map(function ($c) use ($nombre, $etiq) {
                 $c->antes = $nombre($c->campo, $c->antes);
                 $c->despues = $nombre($c->campo, $c->despues);
