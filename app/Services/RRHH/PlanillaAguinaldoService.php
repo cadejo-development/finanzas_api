@@ -156,9 +156,6 @@ class PlanillaAguinaldoService
             ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
             ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
             ->leftJoin('departamentos as d', 'd.id', '=', 'e.departamento_id')
-            ->where('e.fecha_ingreso', '<=', $corteStr)
-            // Pagado antes del corte: quien ingresó el día del pago o después no estaba en la planilla pagada
-            ->when($fechaPago && substr((string) $fechaPago, 0, 10) < $corteStr, fn ($q) => $q->where('e.fecha_ingreso', '<', substr((string) $fechaPago, 0, 10)))
             ->where('e.activo', true)
             ->when(!empty($soloHonorarios), fn ($q) => $q->whereNotIn('e.id', $soloHonorarios))
             ->select([
@@ -171,7 +168,26 @@ class PlanillaAguinaldoService
             ])
             ->orderBy('s.nombre')
             ->orderBy('e.apellidos')
-            ->get()
+            ->get();
+
+        // Ingreso real: al pasar del período de prueba (honorarios) a salarios, empleados.fecha_ingreso
+        // queda con la fecha de entrada a salarios; el ingreso real es el inicio del período de prueba.
+        $inicioPrueba = DB::connection('rrhh')->table('periodos_prueba')
+            ->whereIn('empleado_id', $empleados->pluck('id')->all() ?: [0])
+            ->whereIn('estado', ['en_prueba', 'aprobado'])
+            ->selectRaw('empleado_id, MIN(fecha_inicio) as ini')->groupBy('empleado_id')
+            ->pluck('ini', 'empleado_id');
+        foreach ($empleados as $e) {
+            $ing = substr((string) $e->fecha_ingreso, 0, 10);
+            $ini = isset($inicioPrueba[$e->id]) ? substr((string) $inicioPrueba[$e->id], 0, 10) : null;
+            if ($ini && $ini < $ing) $e->fecha_ingreso = $ini;
+        }
+        $pago = $fechaPago ? substr((string) $fechaPago, 0, 10) : null;
+
+        $empleados = $empleados
+            ->filter(fn ($e) => substr((string) $e->fecha_ingreso, 0, 10) <= $corteStr)
+            // Pagado antes del corte: quien ingresó el día del pago o después no estaba en la planilla pagada
+            ->reject(fn ($e) => $pago && $pago < $corteStr && substr((string) $e->fecha_ingreso, 0, 10) >= $pago)
             // Desvinculado después de su ingreso actual: su proporcional va en el finiquito.
             // (Si se recontrató después de la desvinculación, sí entra.)
             ->reject(fn ($e) => isset($desv[$e->id]) && substr((string) $desv[$e->id], 0, 10) >= substr((string) $e->fecha_ingreso, 0, 10))
