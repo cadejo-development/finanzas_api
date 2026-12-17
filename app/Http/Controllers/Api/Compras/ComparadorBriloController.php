@@ -558,59 +558,30 @@ class ComparadorBriloController extends Controller
         $this->requireAcceso();
         $codigo = strtoupper(trim($codigo));
 
-        // Precio "normal" (snapshot sincronizado desde BRILO) — fallback cuando el botón
-        // no tiene tprId asignado y por tanto usa el precio estándar del producto.
-        $precioNormal = DB::connection('compras')
+        $snap = DB::connection('compras')
             ->table('brilo_snapshot_recetas')
             ->where('codigo', $codigo)
-            ->value('precio');
+            ->select(['precio', 'precios_sucursales'])
+            ->first();
 
-        // LEFT JOINs para no descartar botones con tprId = NULL.
-        // Un botón sin tprId significa que el producto usa el precio normal en ese restaurante.
-        $rows = DB::connection('origen')->select("
-            SELECT
-                ar.sucId,
-                s.sucNombre,
-                s.sucCodigo,
-                b.tprId,
-                tp.tprNombre        AS tipo_precio,
-                pxp.preMonto        AS precio_especifico
-            FROM olRestaurante.dbo.BotonesRst b
-            JOIN olRestaurante.dbo.AreasRst ar
-                ON ar.arerstId = b.arerstId
-            JOIN dbo.Sucursales s
-                ON s.sucId = ar.sucId
-            JOIN dbo.Productos p
-                ON p.proId = b.proId
-            LEFT JOIN dbo.TiposPrecio tp
-                ON tp.tprId = b.tprId AND tp.tprActivo = 1
-            LEFT JOIN dbo.PreciosXProducto pxp
-                ON pxp.proId = b.proId AND pxp.tprId = b.tprId AND pxp.preEliminado = 0
-            WHERE p.proCodigo = ?
-              AND b.btnrstEliminado = 0
-              AND b.proId IS NOT NULL
-              AND s.sucActiva = 1
-            ORDER BY ar.sucId, b.tprId DESC
-        ", [$codigo]);
+        if (!$snap) {
+            return response()->json(['data' => []]);
+        }
 
-        // Agrupar por sucursal: preferir botones con precio específico sobre precio normal.
-        $porSucursal = collect($rows)->groupBy('sucId')->map(function ($btns) use ($precioNormal) {
-            // Primero busca un botón con precio específico configurado
-            $conPrecio = $btns->first(fn($b) => $b->precio_especifico !== null);
-            $btn       = $conPrecio ?? $btns->first();
+        $precioNormal    = $snap->precio !== null ? (float) $snap->precio : null;
+        $preciosSucRaw   = json_decode($snap->precios_sucursales ?? '[]', true) ?? [];
 
-            return [
-                'suc_id'      => $btn->sucId,
-                'suc_nombre'  => $btn->sucNombre,
-                'suc_codigo'  => $btn->sucCodigo,
-                'tipo_precio' => $btn->tipo_precio ?? 'precio normal',
-                'precio'      => $btn->precio_especifico !== null
-                    ? (float) $btn->precio_especifico
-                    : ($precioNormal !== null ? (float) $precioNormal : null),
-            ];
-        })->values();
+        $data = collect($preciosSucRaw)->map(fn($s) => [
+            'suc_id'      => $s['suc_id'],
+            'suc_nombre'  => $s['suc_nombre'],
+            'suc_codigo'  => $s['suc_codigo'],
+            'tipo_precio' => $s['tipo_precio'] ?? 'precio normal',
+            'precio'      => $s['precio_especifico'] !== null
+                ? (float) $s['precio_especifico']
+                : $precioNormal,
+        ])->values();
 
-        return response()->json(['data' => $porSucursal]);
+        return response()->json(['data' => $data]);
     }
 
     // ─────────────────────────────────────────────────────────────────────────

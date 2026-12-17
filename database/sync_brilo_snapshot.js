@@ -230,8 +230,73 @@ async function main() {
       WHERE synced_at < $1 AND activo = true
     `, [NOW]);
 
+    // ── 5. Precios por sucursal (via botones de menú en BRILO) ─────────────────
+    log('[5/5] Leyendo precios por sucursal (BotonesRst)...');
+    const botonesResult = await sqlPool.request().query(`
+      SELECT
+        TRIM(p.proCodigo)   AS codigo,
+        ar.sucId,
+        s.sucNombre,
+        s.sucCodigo,
+        b.tprId,
+        tp.tprNombre        AS tipo_precio,
+        pxp.preMonto        AS precio_especifico
+      FROM olRestaurante.dbo.BotonesRst b WITH(NOLOCK)
+      JOIN olRestaurante.dbo.AreasRst ar WITH(NOLOCK)
+        ON ar.arerstId = b.arerstId
+      JOIN olComun.dbo.Sucursales s WITH(NOLOCK)
+        ON s.sucId = ar.sucId
+      JOIN olComun.dbo.Productos p WITH(NOLOCK)
+        ON p.proId = b.proId
+      LEFT JOIN olComun.dbo.TiposPrecio tp WITH(NOLOCK)
+        ON tp.tprId = b.tprId AND tp.tprActivo = 1
+      LEFT JOIN olComun.dbo.PreciosXProducto pxp WITH(NOLOCK)
+        ON pxp.proId = b.proId AND pxp.tprId = b.tprId AND pxp.preEliminado = 0
+      WHERE b.btnrstEliminado = 0
+        AND b.proId IS NOT NULL
+        AND s.sucActiva = 1
+      ORDER BY p.proCodigo, ar.sucId
+    `);
+
+    // Agrupar por código: { codigo → [ {suc_id, suc_nombre, suc_codigo, tipo_precio, precio_especifico} ] }
+    // Un producto puede tener varios botones en la misma sucursal; preferir el que tenga precio específico.
+    const preciosSucMap = {};
+    botonesResult.recordset.forEach(r => {
+      const cod = r.codigo;
+      if (!preciosSucMap[cod]) preciosSucMap[cod] = {};
+      const key = r.sucId;
+      const existing = preciosSucMap[cod][key];
+      // Preferir botón con precio específico
+      if (!existing || (existing.precio_especifico === null && r.precio_especifico !== null)) {
+        preciosSucMap[cod][key] = {
+          suc_id:           r.sucId,
+          suc_nombre:       r.sucNombre?.trim(),
+          suc_codigo:       r.sucCodigo?.trim(),
+          tipo_precio:      r.tipo_precio ?? null,
+          precio_especifico: r.precio_especifico !== null && r.precio_especifico !== undefined
+            ? parseFloat(r.precio_especifico)
+            : null,
+        };
+      }
+    });
+    log(`  ${botonesResult.recordset.length} filas de botones procesadas`);
+
+    // Actualizar precios_sucursales en brilo_snapshot_recetas
+    let preciosOk = 0;
+    for (const [codigo, sucMap] of Object.entries(preciosSucMap)) {
+      const arr = Object.values(sucMap);
+      await pg.query(`
+        UPDATE brilo_snapshot_recetas
+        SET precios_sucursales = $1, updated_at = NOW()
+        WHERE codigo = $2
+      `, [JSON.stringify(arr), codigo]);
+      preciosOk++;
+    }
+    log(`  ${preciosOk} recetas con precios por sucursal actualizados`);
+
     log(`\n  Recetas snapshot:      ${recOk}`);
     log(`  Ingredientes snapshot: ${ingOk}`);
+    log(`  Precios/sucursal:      ${preciosOk}`);
     log('════════════════════════════════════════════');
     log('SNAPSHOT COMPLETO');
 
