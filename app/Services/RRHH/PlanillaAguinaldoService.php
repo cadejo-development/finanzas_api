@@ -105,7 +105,7 @@ class PlanillaAguinaldoService
         return $this->cargarEmpleados((int) $fechaCorte->year, $fechaCorte)->pluck('id')->map(fn($i) => (int) $i)->all();
     }
 
-    private function cargarEmpleados(int $anio, Carbon $fechaCorte): \Illuminate\Support\Collection
+    private function cargarEmpleados(int $anio, Carbon $fechaCorte, $fechaPago = null): \Illuminate\Support\Collection
     {
         $corteStr   = $fechaCorte->toDateString();
 
@@ -157,6 +157,8 @@ class PlanillaAguinaldoService
             ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
             ->leftJoin('departamentos as d', 'd.id', '=', 'e.departamento_id')
             ->where('e.fecha_ingreso', '<=', $corteStr)
+            // Pagado antes del corte: quien ingresó el día del pago o después no estaba en la planilla pagada
+            ->when($fechaPago && substr((string) $fechaPago, 0, 10) < $corteStr, fn ($q) => $q->where('e.fecha_ingreso', '<', substr((string) $fechaPago, 0, 10)))
             ->where('e.activo', true)
             ->when(!empty($soloHonorarios), fn ($q) => $q->whereNotIn('e.id', $soloHonorarios))
             ->select([
@@ -274,7 +276,7 @@ class PlanillaAguinaldoService
         $planilla->lineas()->where('estado', 'activo')->where('manual', false)->delete();
         $idsManual = $planilla->lineas()->pluck('empleado_id')->flip();
 
-        $empleados = $this->cargarEmpleados($anio, $fechaCorte);
+        $empleados = $this->cargarEmpleados($anio, $fechaCorte, $planilla->fresh()->fecha_pago);
 
         $totalBruto = 0.0;
         $totalISR   = 0.0;
@@ -353,7 +355,7 @@ class PlanillaAguinaldoService
         $idsExistentes = $planilla->lineas()->pluck('empleado_id')->flip();
 
         // Cargar lista completa de empleados elegibles
-        $empleados = $this->cargarEmpleados($anio, $fechaCorte);
+        $empleados = $this->cargarEmpleados($anio, $fechaCorte, $planilla->fecha_pago);
 
         // Reactivar los que se excluyeron automáticamente y ahora sí entran por la regla
         $notaAuto = 'Excluido: inactivo, desvinculado o de honorarios';
