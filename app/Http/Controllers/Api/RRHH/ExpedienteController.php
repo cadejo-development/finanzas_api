@@ -78,6 +78,14 @@ class ExpedienteController extends RRHHBaseController
             return;
         }
 
+        // Técnico de planillas: consulta (solo lectura) de todos los expedientes, activos e inactivos
+        if (request()->isMethod('GET') && $this->getEffectiveUser()->hasRole('tecnico_planillas', self::RRHH_SYSTEM_ID)) {
+            if (!\Illuminate\Support\Facades\DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->exists()) {
+                abort(404, 'Empleado no encontrado.');
+            }
+            return;
+        }
+
         // Rol empleado puro: solo puede ver su propio expediente
         if ($this->esEmpleado()) {
             if (!$this->esEmpleadoPropio($empleadoId)) {

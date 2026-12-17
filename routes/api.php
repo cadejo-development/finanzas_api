@@ -1057,6 +1057,10 @@ Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh
         ->middleware('role:rrhh_admin,rrhh_analista,rrhh_analista_jr,tecnico_planillas');
 });
 
+// Colaboradores dados de baja (para consultar su expediente e historial): RRHH y técnico de planillas
+Route::get('rrhh/empleados-inactivos', [DepartamentosController::class, 'empleadosInactivos'])
+    ->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,rrhh_analista,rrhh_analista_jr,tecnico_planillas']);
+
 Route::prefix('rrhh/admin')->middleware(['auth:sanctum', 'role:portal_admin,rrhh_admin,rrhh_analista,rrhh_analista_jr'])->group(function () {
     Route::get('view-as/{identifier}',                       [\App\Http\Controllers\Api\RRHH\ViewAsController::class, 'lookup']);
     Route::get('departamentos',                              [DepartamentosController::class, 'index']);
