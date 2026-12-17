@@ -140,6 +140,18 @@ class SolicitudEmailController extends Controller
         }
 
         $aprobadorRrhh = $solicitud->estado === 'pendiente_rrhh';
+
+        // Despido con visto bueno de Gerencia de Operaciones (desde el correo): pasa a RRHH, no se aprueba aquí
+        if ($tipo === 'despido' && $nuevoEstado === 'aprobado' && $solicitud->estado === 'pendiente_gerencia_ops') {
+            $solicitud->update(['estado' => 'pendiente_rrhh', 'ops_aprobado_en' => now()]);
+            \App\Services\RRHH\DespidoNotificador::solicitarRrhh($solicitud, 'Gerencia de Operaciones (desde el correo)');
+            return view('rrhh.resultado-solicitud', [
+                'exito'   => true,
+                'accion'  => 'aprobado',
+                'tipo'    => $tipo,
+                'mensaje' => 'Visto bueno registrado. El despido pasa a RRHH para su aprobación final.',
+            ]);
+        }
         $solicitud->update([
             'estado'       => $nuevoEstado,
             'aprobado_en'  => now(),

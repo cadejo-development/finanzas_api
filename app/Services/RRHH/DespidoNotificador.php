@@ -19,6 +19,44 @@ class DespidoNotificador
 {
     private const RRHH_SYSTEM_ID = 5;
 
+    /**
+     * Gerencia de Operaciones dio el visto bueno: el despido pasa a RRHH, que da la aprobación final.
+     * Correo a RRHH con botones Aprobar / Rechazar (nunca al colaborador).
+     */
+    public static function solicitarRrhh(Desvinculacion $d, string $vistoBuenoPor): void
+    {
+        try {
+            $d->loadMissing('motivo');
+            $base   = rtrim(config('app.frontend_rrhh_url', 'https://www.talentohumano.cervezacadejo.com'), '/');
+            $link   = "{$base}/desvinculaciones/despidos?ver={$d->id}";
+            $detalles = [
+                'Tipo'                 => 'Despido',
+                'Cargo'                => $d->cargo_nombre ?? '—',
+                'Sucursal'             => $d->sucursal_nombre ?? '—',
+                'Último día a laborar' => optional($d->fecha_efectiva)->format('d/m/Y') ?? '—',
+                'Fecha efectiva'       => $d->fecha_efectiva ? $d->fecha_efectiva->copy()->addDay()->format('d/m/Y') : '—',
+                'Causal'               => $d->motivo?->nombre ?? '—',
+                'Visto bueno de Gerencia de Operaciones' => $vistoBuenoPor,
+            ];
+            $aprobar  = \Illuminate\Support\Facades\URL::temporarySignedRoute('rrhh.email.aprobar',  now()->addDays(7), ['tipo' => 'despido', 'id' => $d->id]);
+            $rechazar = \Illuminate\Support\Facades\URL::temporarySignedRoute('rrhh.email.rechazar', now()->addDays(7), ['tipo' => 'despido', 'id' => $d->id]);
+            $dest = DB::connection('pgsql')->table('role_user as ru')
+                ->join('roles as r', 'r.id', '=', 'ru.role_id')
+                ->join('users as u', 'u.id', '=', 'ru.user_id')
+                ->where('r.codigo', 'rrhh_admin')->where('r.system_id', self::RRHH_SYSTEM_ID)
+                ->whereNotNull('u.email')->where('u.recibe_notif_rrhh', true)
+                ->whereNotIn('u.email', ['david@cervezacadejo.com', 'juanlopez@cervezacadejo.com'])
+                ->select('u.name', 'u.email')->distinct()->get();
+            foreach ($dest as $u) {
+                Mail::to($u->email)->send(new \App\Mail\RRHH\SolicitudAprobacion(
+                    'Despido', $d->empleado_nombre ?: "Empleado #{$d->empleado_id}", $u->name, $detalles, $link, $aprobar, $rechazar,
+                ));
+            }
+        } catch (\Throwable $e) {
+            Log::warning('RRHH: Error enviando despido a RRHH', ['id' => $d->id, 'error' => $e->getMessage()]);
+        }
+    }
+
     public static function resolucion(Desvinculacion $d, bool $aprobado, ?string $motivo, string $resueltoPor, string $aprobador = 'Gerencia de Operaciones'): void
     {
         try {

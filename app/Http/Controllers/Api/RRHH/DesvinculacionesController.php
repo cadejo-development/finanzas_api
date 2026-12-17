@@ -143,8 +143,10 @@ class DesvinculacionesController extends RRHHBaseController
             $requiereOps = $esDespido && !$esRrhh && !$this->esGerenciaOps()
                 && $this->esEmpleadoDeRestaurante((int) $validated['empleado_id']);
             // Despidos de áreas administrativas ingresados por jefaturas: los aprueba RRHH
-            $requiereRrhh = $esDespido && !$esRrhh && !$requiereOps
-                && !$this->esEmpleadoDeRestaurante((int) $validated['empleado_id']);
+            // y todo despido no ingresado por RRHH termina en RRHH (si lo ingresa Gerencia de Operaciones,
+            // su ingreso cuenta como visto bueno y pasa directo a RRHH)
+            $requiereRrhh = $esDespido && !$esRrhh && !$requiereOps;
+            $vbOps = $requiereRrhh && $this->esGerenciaOps() && $this->esEmpleadoDeRestaurante((int) $validated['empleado_id']);
 
             // Capturar datos del empleado para historial denormalizado
             $empData = DB::connection('pgsql')
@@ -158,6 +160,8 @@ class DesvinculacionesController extends RRHHBaseController
             $desvinculacion = Desvinculacion::create(array_merge($validated, [
                 'procesado_por_id'  => $jefe->id,
                 'estado'            => $requiereOps ? 'pendiente_gerencia_ops' : ($requiereRrhh ? 'pendiente_rrhh' : 'aprobado'),
+                'ops_aprobado_por_id' => $vbOps ? $jefe->id : null,
+                'ops_aprobado_en'     => $vbOps ? now() : null,
                 'empleado_nombre'   => $empData ? trim($empData->nombres . ' ' . $empData->apellidos) : null,
                 'cargo_nombre'      => $empData?->cargo,
                 'sucursal_nombre'   => $empData?->sucursal,
@@ -202,6 +206,7 @@ class DesvinculacionesController extends RRHHBaseController
             if ($requiereRrhh) {
                 // Correo a RRHH con botones Aprobar / Rechazar (nunca al colaborador)
                 $detallesNotif['Ingresado por'] = Auth::user()->name ?? Auth::user()->email;
+                if ($vbOps) $detallesNotif['Visto bueno de Gerencia de Operaciones'] = Auth::user()->name ?? Auth::user()->email;
                 $this->notificarGerenciaOpsSolicitud(
                     tipo:           'Despido',
                     empleadoNombre: $empleadoNombreNotif,
@@ -285,6 +290,22 @@ class DesvinculacionesController extends RRHHBaseController
             }
             $propio = null;
             try { $propio = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
+
+            // Visto bueno de Gerencia de Operaciones: no aprueba el despido, lo pasa a RRHH
+            if ($aprobado && !$porRrhh && !$this->esAdminRrhh()) {
+                $d->update([
+                    'estado'              => 'pendiente_rrhh',
+                    'ops_aprobado_por_id' => $propio,
+                    'ops_aprobado_en'     => now(),
+                    'aud_usuario'         => Auth::user()->email,
+                ]);
+                \App\Services\RRHH\DespidoNotificador::solicitarRrhh($d, Auth::user()->name ?? Auth::user()->email);
+                return response()->json([
+                    'success' => true,
+                    'data'    => $d,
+                    'message' => 'Visto bueno registrado. El despido pasa a RRHH para su aprobación final.',
+                ]);
+            }
 
             $d->update([
                 'estado'          => $aprobado ? 'aprobado' : 'rechazado',
