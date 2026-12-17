@@ -651,7 +651,7 @@ abstract class RRHHBaseController extends Controller
             ->leftJoin('sucursales as s', 'e.sucursal_id', '=', 's.id')
             ->leftJoin('departamentos as d', 'e.departamento_id', '=', 'd.id')
             ->whereIn('e.id', $empleadoIds)
-            ->select('e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'c.nombre as cargo_nombre', 's.nombre as sucursal_nombre', 'd.nombre as departamento_nombre')
+            ->select('e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'e.activo', 'c.nombre as cargo_nombre', 's.nombre as sucursal_nombre', 'd.nombre as departamento_nombre')
             ->get()
             ->keyBy('id');
 
@@ -661,6 +661,7 @@ abstract class RRHHBaseController extends Controller
             $fallback = 'Empleado #' . ($arr[$empleadoIdKey] ?? '?');
             $arr['empleado_nombre']      = $emp ? (trim($emp->nombres . ' ' . $emp->apellidos) ?: $fallback) : $fallback;
             $arr['empleado_codigo']      = $emp?->codigo;
+            $arr['empleado_activo']      = $emp ? (bool) $emp->activo : null;
             $arr['cargo_nombre']         = $emp?->cargo_nombre;
             $arr['sucursal_nombre']      = $emp?->sucursal_nombre;
             $arr['departamento_nombre']  = $emp?->departamento_nombre;
