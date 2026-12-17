@@ -65,6 +65,8 @@ class AmonestacionesController extends RRHHBaseController
                 'dias_suspension.*'  => 'date',
             ]);
 
+            if ($r = $this->rechazarSobreSiMismo((int) $validated['empleado_id'], 'No puedes registrarte una amonestación a ti mismo.')) return $r;
+
             if (!$this->puedeGestionar($validated['empleado_id'])) {
                 return response()->json([
                     'success' => false,
@@ -159,6 +161,7 @@ class AmonestacionesController extends RRHHBaseController
     {
         return $this->captureAndRespond($request, function () use ($request, $id) {
             $amonestacion = Amonestacion::findOrFail($id);
+            if ($r = $this->rechazarSobreSiMismo((int) $amonestacion->empleado_id, 'No puedes modificar una amonestación tuya.')) return $r;
 
             $validated = $request->validate([
                 'tipo_falta_id'      => 'sometimes|exists:rrhh.tipos_falta,id',
@@ -267,6 +270,7 @@ class AmonestacionesController extends RRHHBaseController
     {
         return $this->captureAndRespond($request, function () use ($id) {
             $amonestacion = Amonestacion::findOrFail($id);
+            if ($r = $this->rechazarSobreSiMismo((int) $amonestacion->empleado_id, 'No puedes aprobar una amonestación tuya.')) return $r;
 
             // Gerencia de Operaciones: pendiente_gerencia_ops → pendiente_rrhh
             if ($this->esGerenciaOps() && $amonestacion->estado === 'pendiente_gerencia_ops') {
@@ -340,6 +344,7 @@ class AmonestacionesController extends RRHHBaseController
     {
         return $this->captureAndRespond($request, function () use ($request, $id) {
             $amonestacion = Amonestacion::findOrFail($id);
+            if ($r = $this->rechazarSobreSiMismo((int) $amonestacion->empleado_id, 'No puedes rechazar una amonestación tuya.')) return $r;
 
             $validated = $request->validate([
                 'motivo' => 'required|string|min:10|max:1000',
@@ -382,6 +387,7 @@ class AmonestacionesController extends RRHHBaseController
     {
         return $this->captureAndRespond(request(), function () use ($id) {
             $amonestacion = Amonestacion::findOrFail($id);
+            if ($r = $this->rechazarSobreSiMismo((int) $amonestacion->empleado_id, 'No puedes eliminar una amonestación tuya.')) return $r;
             $amonestacion->diasSuspension()->delete();
             $amonestacion->delete();
 

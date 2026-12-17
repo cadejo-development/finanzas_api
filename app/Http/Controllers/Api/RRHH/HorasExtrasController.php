@@ -125,6 +125,24 @@ class HorasExtrasController extends RRHHBaseController
                 $estado = 'pendiente_n1';
             }
 
+            // Nadie se aprueba sus propias horas extras, y las de los Gerentes de Sucursal las decide
+            // Gerencia de Operaciones: en esos casos la solicitud siempre pasa por su aprobación.
+            $esGerenteSuc = DB::connection('pgsql')->table('empleados as e')->join('cargos as c', 'c.id', '=', 'e.cargo_id')
+                ->where('e.id', $empleadoId)->where('c.nombre', 'ilike', 'gerente de sucursal')->exists();
+            if ($empleadoId === $solicitadoPorId || $esGerenteSuc) {
+                $opsId = (int) DB::connection('pgsql')->table('empleados as e')->join('cargos as c', 'c.id', '=', 'e.cargo_id')
+                    ->where('e.activo', true)->where('c.nombre', 'ilike', 'gerente de operaciones')->value('e.id');
+                if (!$opsId || $opsId === $empleadoId) {
+                    // La propia Gerencia de Operaciones (o sin ella): la aprueba su jefatura, nunca ella misma
+                    if ($estado === 'aprobada') { $skipN1 = false; $estado = 'pendiente_n1'; }
+                } else {
+                    $requiereN2 = true;
+                    $n2Id = $opsId;
+                    $estado = ($skipN1 || $n1Id === $opsId) ? 'pendiente_n2' : 'pendiente_n1';
+                    if ($n1Id === $opsId) $skipN1 = true;
+                }
+            }
+
             // ── Quincena trabajada (basada en fecha_inicio) ───────────────────
             $fechaInicio  = Carbon::parse($v['fecha_inicio']);
             $qTrabajoNum  = $fechaInicio->day <= 15 ? 1 : 2;
@@ -189,6 +207,10 @@ class HorasExtrasController extends RRHHBaseController
 
             $solicitud    = HorasExtrasSolicitud::findOrFail($id);
             $miEmpleadoId = $this->empleadoIdPropio();
+
+            if ((int) $solicitud->empleado_id === (int) $miEmpleadoId) {
+                return response()->json(['success' => false, 'message' => 'No puedes aprobar tus propias horas extras: las decide Gerencia de Operaciones.'], 403);
+            }
 
             if ($solicitud->estado === 'pendiente_n1') {
                 if ((int) $solicitud->n1_empleado_id !== $miEmpleadoId) {

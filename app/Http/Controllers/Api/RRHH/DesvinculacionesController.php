@@ -82,6 +82,8 @@ class DesvinculacionesController extends RRHHBaseController
                 'observaciones' => 'nullable|string|max:1000',
             ]);
 
+            if ($r = $this->rechazarSobreSiMismo((int) $validated['empleado_id'], 'No puedes registrar tu propia desvinculación: la ingresa tu jefatura o RRHH.')) return $r;
+
             if (!$this->puedeGestionar($validated['empleado_id'])) {
                 return response()->json([
                     'success' => false,
@@ -262,6 +264,7 @@ class DesvinculacionesController extends RRHHBaseController
     {
         return $this->captureAndRespond($request, function () use ($request, $id) {
             $d = Desvinculacion::with('motivo')->findOrFail($id);
+            if ($r = $this->rechazarSobreSiMismo((int) $d->empleado_id, 'No puedes resolver tu propia desvinculación.')) return $r;
             if ($d->estado === 'pendiente_rrhh' && !$this->esAdminRrhh()) {
                 return response()->json(['success' => false, 'message' => 'Este despido lo aprueba RRHH.'], 403);
             }
@@ -319,6 +322,7 @@ class DesvinculacionesController extends RRHHBaseController
     {
         return $this->captureAndRespond($request, function () use ($request, $id) {
             $desvinculacion = Desvinculacion::findOrFail($id);
+            if ($r = $this->rechazarSobreSiMismo((int) $desvinculacion->empleado_id, 'No puedes modificar tu propia desvinculación.')) return $r;
 
             $validated = $request->validate([
                 'motivo_id'     => 'sometimes|exists:rrhh.motivos_desvinculacion,id',
@@ -373,7 +377,9 @@ class DesvinculacionesController extends RRHHBaseController
     public function destroy(int $id): JsonResponse
     {
         return $this->captureAndRespond(request(), function () use ($id) {
-            Desvinculacion::findOrFail($id)->delete();
+            $d = Desvinculacion::findOrFail($id);
+            if ($r = $this->rechazarSobreSiMismo((int) $d->empleado_id, 'No puedes eliminar tu propia desvinculación.')) return $r;
+            $d->delete();
             return response()->json(['success' => true, 'message' => 'Desvinculación eliminada.']);
         });
     }

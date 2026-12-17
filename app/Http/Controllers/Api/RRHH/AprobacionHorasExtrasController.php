@@ -111,6 +111,8 @@ class AprobacionHorasExtrasController extends RRHHBaseController
                 'horas_calculadas' => 'nullable|numeric|min:0',
             ]);
 
+            if ($r = $this->validarQuienAprueba([(int) $data['empleado_id']])) return $r;
+
             $ahora = now();
 
             DB::connection('rrhh')->table('aprobaciones_horas_extras')->upsert(
@@ -155,6 +157,8 @@ class AprobacionHorasExtrasController extends RRHHBaseController
                 'items.*.horas_calculadas' => 'nullable|numeric|min:0',
             ]);
 
+            if ($r = $this->validarQuienAprueba(array_map(fn ($i) => (int) $i['empleado_id'], $data['items']))) return $r;
+
             $ahora = now();
             $rows  = [];
             foreach ($data['items'] as $item) {
@@ -184,6 +188,27 @@ class AprobacionHorasExtrasController extends RRHHBaseController
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    /**
+     * Nadie aprueba sus propias horas extras, y las de los Gerentes de Sucursal
+     * las decide únicamente Gerencia de Operaciones.
+     */
+    private function validarQuienAprueba(array $empIds): ?JsonResponse
+    {
+        $propio = null;
+        try { $propio = (int) $this->getJefeEmpleado()->id; } catch (\Throwable) {}
+        if ($propio && in_array($propio, $empIds, true)) {
+            return response()->json(['success' => false, 'message' => 'No puedes aprobar tus propias horas extras: las decide Gerencia de Operaciones.'], 403);
+        }
+        if (!$this->esGerenciaOps()) {
+            $gerentes = DB::connection('pgsql')->table('empleados as e')->join('cargos as c', 'c.id', '=', 'e.cargo_id')
+                ->whereIn('e.id', $empIds)->where('c.nombre', 'ilike', 'gerente de sucursal')->count();
+            if ($gerentes > 0) {
+                return response()->json(['success' => false, 'message' => 'Las horas extras de los Gerentes de Sucursal las decide Gerencia de Operaciones.'], 403);
+            }
+        }
+        return null;
+    }
 
     private function periodoTrabajo(int $anio, int $mes, int $quincena): array
     {

@@ -470,6 +470,14 @@ abstract class RRHHBaseController extends Controller
     /**
      * Verifica si el empleado_id es el mismo empleado del usuario autenticado.
      */
+    /** Nadie puede ingresar, aprobar ni modificar una acción disciplinaria o de salida sobre sí mismo. */
+    protected function rechazarSobreSiMismo(int $empleadoId, string $mensaje): ?\Illuminate\Http\JsonResponse
+    {
+        return $this->esEmpleadoPropio($empleadoId)
+            ? response()->json(['success' => false, 'message' => $mensaje], 403)
+            : null;
+    }
+
     protected function esEmpleadoPropio(int $empleadoId): bool
     {
         try {

@@ -65,6 +65,8 @@ class AusenciasController extends RRHHBaseController
 
             $jefe = $this->getJefeEmpleado();
 
+            if ($r = $this->rechazarSobreSiMismo((int) $validated['empleado_id'], 'No puedes reportarte una ausencia injustificada a ti mismo: la registra tu jefatura.')) return $r;
+
             if (!$this->puedeGestionar($validated['empleado_id'])) {
                 return response()->json([
                     'success' => false,
@@ -136,6 +138,8 @@ class AusenciasController extends RRHHBaseController
         return $this->captureAndRespond(request(), function () use ($id) {
             $ausencia = AusenciaInjustificada::findOrFail($id);
 
+            if ($r = $this->rechazarSobreSiMismo((int) $ausencia->empleado_id, 'No puedes eliminar una ausencia tuya.')) return $r;
+
             if (!$this->puedeGestionar($ausencia->empleado_id)) {
                 return response()->json(['success' => false, 'message' => 'Sin permiso.'], 403);
             }
@@ -183,6 +187,7 @@ class AusenciasController extends RRHHBaseController
         return $this->captureAndRespond($request, function () use ($request, $id) {
             $ausencia = AusenciaInjustificada::findOrFail($id);
 
+            if ($r = $this->rechazarSobreSiMismo((int) $ausencia->empleado_id, 'No puedes regularizar tu propia ausencia: lo hace tu jefatura o RRHH.')) return $r;
             if (!$this->puedeGestionar($ausencia->empleado_id)) {
                 return response()->json(['success' => false, 'message' => 'Sin permiso.'], 403);
             }
