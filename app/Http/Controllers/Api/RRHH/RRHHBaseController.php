@@ -655,13 +655,20 @@ abstract class RRHHBaseController extends Controller
             ->get()
             ->keyBy('id');
 
-        return collect($records)->map(function ($record) use ($empleados, $empleadoIdKey) {
+        // Personas inactivas: fecha, tipo y motivo de su baja (para la etiqueta "Inactivo")
+        $bajas = [];
+        foreach ($empleados as $e) {
+            if (!$e->activo) $bajas[$e->id] = ExpedienteController::datosBaja((int) $e->id);
+        }
+
+        return collect($records)->map(function ($record) use ($empleados, $empleadoIdKey, $bajas) {
             $arr = is_array($record) ? $record : (array) $record;
             $emp = $empleados[$arr[$empleadoIdKey] ?? null] ?? null;
             $fallback = 'Empleado #' . ($arr[$empleadoIdKey] ?? '?');
             $arr['empleado_nombre']      = $emp ? (trim($emp->nombres . ' ' . $emp->apellidos) ?: $fallback) : $fallback;
             $arr['empleado_codigo']      = $emp?->codigo;
             $arr['empleado_activo']      = $emp ? (bool) $emp->activo : null;
+            $arr['empleado_baja']        = $emp && !$emp->activo ? ($bajas[$emp->id] ?? null) : null;
             $arr['cargo_nombre']         = $emp?->cargo_nombre;
             $arr['sucursal_nombre']      = $emp?->sucursal_nombre;
             $arr['departamento_nombre']  = $emp?->departamento_nombre;

@@ -179,7 +179,7 @@ class ExpedienteController extends RRHHBaseController
     }
 
     /** Fecha, tipo y motivo de la última desvinculación aprobada (para personas dadas de baja). */
-    private static function datosBaja(int $empleadoId): ?array
+    public static function datosBaja(int $empleadoId): ?array
     {
         $d = Desvinculacion::with('motivo')->where('empleado_id', $empleadoId)
             ->orderByRaw("CASE WHEN estado = 'aprobado' THEN 0 ELSE 1 END")
