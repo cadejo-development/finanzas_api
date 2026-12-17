@@ -97,8 +97,8 @@ class PlanillaAguinaldoService
      * - activos (activo=true en pgsql.empleados),
      * - sin desvinculación aprobada con fecha efectiva hasta el corte
      *   (a los desvinculados el aguinaldo proporcional se les paga en el finiquito),
-     * - en planilla de salarios a la fecha de corte (los de honorarios prestan servicios
-     *   y no tienen aguinaldo; si se les quiere dar, se agregan a mano con su monto).
+     * - en planilla de salarios a la fecha de corte, o en honorarios por su período de prueba
+     *   (los demás de honorarios prestan servicios y no tienen aguinaldo; se agregan a mano).
      */
     public function idsElegibles(Carbon $fechaCorte): array
     {
@@ -125,10 +125,29 @@ class PlanillaAguinaldoService
             ->whereIn('tp.slug', ['salarios', 'honorarios'])
             ->where(fn ($q) => $q->whereNull('etp.fecha_inicio')->orWhere('etp.fecha_inicio', '<=', $corteStr))
             ->where(fn ($q) => $q->whereNull('etp.fecha_fin')->orWhere('etp.fecha_fin', '>=', $corteStr))
-            ->get(['etp.empleado_id', 'tp.slug']);
+            ->get(['etp.empleado_id', 'tp.slug', 'etp.fecha_inicio']);
         $conSalarios  = $tipos->where('slug', 'salarios')->pluck('empleado_id')->flip();
-        $soloHonorarios = $tipos->where('slug', 'honorarios')->pluck('empleado_id')
-            ->reject(fn ($id) => $conSalarios->has($id))->unique()->values()->all();
+        $honorarios   = $tipos->where('slug', 'honorarios')->reject(fn ($t) => $conSalarios->has($t->empleado_id));
+
+        // Los que están en honorarios por su período de prueba sí entran: su honorario
+        // empezó con el período de prueba (en prueba o aprobado al corte).
+        $enPrueba = DB::connection('rrhh')->table('periodos_prueba')
+            ->whereIn('empleado_id', $honorarios->pluck('empleado_id')->unique()->values()->all() ?: [0])
+            ->whereIn('estado', ['en_prueba', 'aprobado'])
+            ->where('fecha_inicio', '<=', $corteStr)
+            ->get(['empleado_id', 'fecha_inicio', 'fecha_fin_estimada'])
+            ->groupBy('empleado_id');
+        $porPrueba = function ($t) use ($enPrueba) {
+            if (!isset($enPrueba[$t->empleado_id])) return false;
+            $hIni = $t->fecha_inicio ? substr((string) $t->fecha_inicio, 0, 10) : null;
+            foreach ($enPrueba[$t->empleado_id] as $p) {
+                $pIni = Carbon::parse($p->fecha_inicio)->subDays(7)->toDateString();
+                $pFin = $p->fecha_fin_estimada ? Carbon::parse($p->fecha_fin_estimada)->toDateString() : '9999-12-31';
+                if ($hIni === null || ($hIni >= $pIni && $hIni <= $pFin)) return true;
+            }
+            return false;
+        };
+        $soloHonorarios = $honorarios->reject($porPrueba)->pluck('empleado_id')->unique()->values()->all();
 
         $desvinculados = collect();
 
@@ -335,6 +354,16 @@ class PlanillaAguinaldoService
 
         // Cargar lista completa de empleados elegibles
         $empleados = $this->cargarEmpleados($anio, $fechaCorte);
+
+        // Reactivar los que se excluyeron automáticamente y ahora sí entran por la regla
+        $notaAuto = 'Excluido: inactivo, desvinculado o de honorarios';
+        $idsElig = $empleados->pluck('id')->map(fn($i) => (int) $i)->flip();
+        foreach ($planilla->lineas()->where('estado', 'excluido')->where('manual', false)->get() as $l) {
+            if ($idsElig->has((int) $l->empleado_id) && str_contains((string) $l->notas, $notaAuto)) {
+                $nota = trim(str_replace([' | ' . $notaAuto, $notaAuto], '', (string) $l->notas));
+                $l->update(['estado' => 'activo', 'notas' => $nota !== '' ? $nota : null]);
+            }
+        }
 
         // Agregar los que no están en la planilla todavía
         foreach ($empleados as $emp) {
