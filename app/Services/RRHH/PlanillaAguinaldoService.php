@@ -81,30 +81,44 @@ class PlanillaAguinaldoService
     }
 
     /**
-     * Cargar todos los empleados que deben aparecer en la planilla:
-     * - Activos al momento del corte (activo=true en pgsql.empleados)
-     * - Desvinculados durante el año (estado=aprobado en rrhh.desvinculaciones,
-     *   con fecha_efectiva entre inicio del año y fecha_corte)
-     *
-     * No usa fecha_salida ni tipo_planilla en pgsql.empleados (no existen).
-     * Las fechas de salida vienen de rrhh.desvinculaciones.fecha_efectiva.
+     * Empleados que entran automáticamente en la planilla de aguinaldo:
+     * - activos (activo=true en pgsql.empleados),
+     * - sin desvinculación aprobada con fecha efectiva hasta el corte
+     *   (a los desvinculados el aguinaldo proporcional se les paga en el finiquito),
+     * - en planilla de salarios a la fecha de corte (los de honorarios prestan servicios
+     *   y no tienen aguinaldo; si se les quiere dar, se agregan a mano con su monto).
      */
+    public function idsElegibles(Carbon $fechaCorte): array
+    {
+        return $this->cargarEmpleados((int) $fechaCorte->year, $fechaCorte)->pluck('id')->map(fn($i) => (int) $i)->all();
+    }
+
     private function cargarEmpleados(int $anio, Carbon $fechaCorte): \Illuminate\Support\Collection
     {
-        $inicioAnio = Carbon::create($anio, 1, 1)->toDateString();
         $corteStr   = $fechaCorte->toDateString();
 
-        // Desvinculados DENTRO del año (hasta el corte): reciben aguinaldo proporcional
-        $desvinculados = DB::connection('rrhh')
+        // Última desvinculación aprobada (hasta el corte) de cada empleado
+        $desv = DB::connection('rrhh')
             ->table('desvinculaciones')
             ->where('estado', 'aprobado')
-            ->where('fecha_efectiva', '>=', $inicioAnio)
             ->where('fecha_efectiva', '<=', $corteStr)
-            ->select('empleado_id', 'fecha_efectiva')
-            ->get()
-            ->keyBy('empleado_id');
+            ->selectRaw('empleado_id, MAX(fecha_efectiva) as fecha_efectiva')
+            ->groupBy('empleado_id')
+            ->pluck('fecha_efectiva', 'empleado_id');
 
-        $desvinculadosIds = $desvinculados->keys()->all();
+        // Tipo de planilla vigente al corte: los de honorarios (sin salarios) no entran
+        $tipos = DB::connection('pgsql')
+            ->table('empleado_tipo_planilla as etp')
+            ->join('tipo_planilla as tp', 'tp.id', '=', 'etp.tipo_planilla_id')
+            ->whereIn('tp.slug', ['salarios', 'honorarios'])
+            ->where(fn ($q) => $q->whereNull('etp.fecha_inicio')->orWhere('etp.fecha_inicio', '<=', $corteStr))
+            ->where(fn ($q) => $q->whereNull('etp.fecha_fin')->orWhere('etp.fecha_fin', '>=', $corteStr))
+            ->get(['etp.empleado_id', 'tp.slug']);
+        $conSalarios  = $tipos->where('slug', 'salarios')->pluck('empleado_id')->flip();
+        $soloHonorarios = $tipos->where('slug', 'honorarios')->pluck('empleado_id')
+            ->reject(fn ($id) => $conSalarios->has($id))->unique()->values()->all();
+
+        $desvinculados = collect();
 
         $empleados = DB::connection('pgsql')
             ->table('empleados as e')
@@ -112,12 +126,8 @@ class PlanillaAguinaldoService
             ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
             ->leftJoin('departamentos as d', 'd.id', '=', 'e.departamento_id')
             ->where('e.fecha_ingreso', '<=', $corteStr)
-            ->where(function ($q) use ($desvinculadosIds) {
-                $q->where('e.activo', true);
-                if (!empty($desvinculadosIds)) {
-                    $q->orWhereIn('e.id', $desvinculadosIds);
-                }
-            })
+            ->where('e.activo', true)
+            ->when(!empty($soloHonorarios), fn ($q) => $q->whereNotIn('e.id', $soloHonorarios))
             ->select([
                 'e.id', 'e.nombres', 'e.apellidos', 'e.codigo',
                 'e.fecha_ingreso',
@@ -128,7 +138,11 @@ class PlanillaAguinaldoService
             ])
             ->orderBy('s.nombre')
             ->orderBy('e.apellidos')
-            ->get();
+            ->get()
+            // Desvinculado después de su ingreso actual: su proporcional va en el finiquito.
+            // (Si se recontrató después de la desvinculación, sí entra.)
+            ->reject(fn ($e) => isset($desv[$e->id]) && substr((string) $desv[$e->id], 0, 10) >= substr((string) $e->fecha_ingreso, 0, 10))
+            ->values();
 
         // Adjuntar fecha_desvinculacion a los empleados que aplique
         return $empleados->map(function ($emp) use ($desvinculados) {
@@ -225,8 +239,9 @@ class PlanillaAguinaldoService
             'descuenta_isss_afp' => $descISSSAFP,
         ]);
 
-        // Eliminar líneas activas (no excluidas manualmente)
-        $planilla->lineas()->where('estado', 'activo')->delete();
+        // Eliminar líneas activas calculadas (se conservan las excluidas y las agregadas a mano)
+        $planilla->lineas()->where('estado', 'activo')->where('manual', false)->delete();
+        $idsManual = $planilla->lineas()->pluck('empleado_id')->flip();
 
         $empleados = $this->cargarEmpleados($anio, $fechaCorte);
 
@@ -236,8 +251,11 @@ class PlanillaAguinaldoService
         $count      = 0;
 
         foreach ($empleados as $emp) {
-            // Saltar empleados sin salario
+            // Saltar empleados sin salario o que ya tienen línea (manual o excluida)
             if (!$emp->salario_base || (float) $emp->salario_base <= 0) {
+                continue;
+            }
+            if ($idsManual->has($emp->id)) {
                 continue;
             }
 
@@ -252,14 +270,31 @@ class PlanillaAguinaldoService
             $count++;
         }
 
-        $planilla->update([
-            'total_bruto'     => $this->cc($totalBruto),
-            'total_isr'       => $this->cc($totalISR),
-            'total_neto'      => $this->cc($totalNeto),
-            'total_empleados' => $count,
-        ]);
+        $this->totales($planilla);
 
         return $planilla->fresh();
+    }
+
+    /** Totales de la planilla desde sus líneas activas. */
+    public function totales(PlanillaAguinaldo $planilla): void
+    {
+        $t = DB::connection('rrhh')->table('planilla_aguinaldo_lineas')
+            ->where('planilla_aguinaldo_id', $planilla->id)->where('estado', 'activo')
+            ->selectRaw('SUM(aguinaldo_bruto) b, SUM(isr_aguinaldo) i, SUM(aguinaldo_neto) n, COUNT(*) c')->first();
+        $planilla->update([
+            'total_bruto'     => $this->cc((float) ($t->b ?? 0)),
+            'total_isr'       => $this->cc((float) ($t->i ?? 0)),
+            'total_neto'      => $this->cc((float) ($t->n ?? 0)),
+            'total_empleados' => (int) ($t->c ?? 0),
+        ]);
+    }
+
+    /** Monto de una línea: el indicado a mano o días × salario/30. Devuelve [bruto, isr, neto]. */
+    public function montos(float $dias, float $salario, ?float $montoManual, float $exencionISR): array
+    {
+        $bruto = $montoManual !== null ? $this->cc($montoManual) : $this->cc($dias * ($salario / 30.0));
+        $isr   = $this->calcularISR($bruto, $exencionISR, $salario);
+        return [$bruto, $isr, $this->cc($bruto - $isr)];
     }
 
     /**
@@ -299,8 +334,20 @@ class PlanillaAguinaldoService
             PlanillaAguinaldoLinea::create($linea);
         }
 
+        // Los que ya no entran (inactivos, desvinculados, honorarios) se excluyen,
+        // salvo las líneas agregadas a mano.
+        $elegibles = $empleados->pluck('id')->map(fn($i) => (int) $i)->flip();
+        foreach ($planilla->lineas()->where('estado', 'activo')->where('manual', false)->get() as $l) {
+            if (!$elegibles->has((int) $l->empleado_id)) {
+                $l->update([
+                    'estado' => 'excluido',
+                    'notas'  => trim(($l->notas ? $l->notas . ' | ' : '') . 'Excluido: inactivo, desvinculado o de honorarios'),
+                ]);
+            }
+        }
+
         // Recalcular líneas activas: recalcula dias_calculado, tramo y montos
-        // Respeta dias_override si existe (pero actualiza el calculado de fondo)
+        // Respeta dias_override y el monto indicado a mano
         $lineasActivas = $planilla->lineas()->where('estado', 'activo')->get();
 
         $totalBruto = 0.0;
@@ -326,9 +373,8 @@ class PlanillaAguinaldoService
                 : $diasCalculado;
 
             $salario = (float) $linea->salario_base;
-            $bruto   = $this->cc($diasEfectivos * ($salario / 30.0));
-            $isr     = $this->calcularISR($bruto, $exencionISR, $salario);
-            $neto    = $this->cc($bruto - $isr);
+            [$bruto, $isr, $neto] = $this->montos((float) $diasEfectivos, $salario,
+                $linea->monto_manual !== null ? (float) $linea->monto_manual : null, $exencionISR);
 
             $linea->update([
                 'anios_antiguedad' => $aniosAntiguedad,
@@ -344,12 +390,7 @@ class PlanillaAguinaldoService
             $totalNeto  += $neto;
         }
 
-        $planilla->update([
-            'total_bruto'     => $this->cc($totalBruto),
-            'total_isr'       => $this->cc($totalISR),
-            'total_neto'      => $this->cc($totalNeto),
-            'total_empleados' => $lineasActivas->count(),
-        ]);
+        $this->totales($planilla);
 
         return $planilla->fresh();
     }

@@ -16,7 +16,7 @@ class PlanillaAguinaldoLinea extends Model
         'anios_antiguedad', 'tramo',
         'dias_calculado', 'dias_override',
         'salario_base', 'aguinaldo_bruto', 'isr_aguinaldo', 'aguinaldo_neto',
-        'notas', 'override_por',
+        'notas', 'override_por', 'manual', 'monto_manual',
     ];
 
     protected $casts = [
@@ -29,6 +29,8 @@ class PlanillaAguinaldoLinea extends Model
         'aguinaldo_bruto'     => 'decimal:2',
         'isr_aguinaldo'       => 'decimal:2',
         'aguinaldo_neto'      => 'decimal:2',
+        'monto_manual'        => 'decimal:2',
+        'manual'              => 'boolean',
     ];
 
     public function planilla()

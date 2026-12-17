@@ -158,6 +158,7 @@ class PlanillaAguinaldoController extends RRHHBaseController
 
             $validated = $request->validate([
                 'dias_override' => 'nullable|numeric|min:0|max:21',
+                'monto_manual'  => 'nullable|numeric|min:0|max:100000',
                 'estado'        => 'nullable|in:activo,excluido',
                 'notas'         => 'nullable|string|max:500',
             ]);
@@ -166,6 +167,10 @@ class PlanillaAguinaldoController extends RRHHBaseController
             if (array_key_exists('dias_override', $validated)) {
                 $changes['dias_override'] = $validated['dias_override'];
                 $changes['override_por']  = Auth::id();
+            }
+            if (array_key_exists('monto_manual', $validated)) {
+                $changes['monto_manual'] = $validated['monto_manual'];
+                $changes['override_por'] = Auth::id();
             }
             if (isset($validated['estado'])) {
                 $changes['estado'] = $validated['estado'];
@@ -176,12 +181,12 @@ class PlanillaAguinaldoController extends RRHHBaseController
 
             $linea->update($changes);
 
-            // Recalcular montos de esta línea si cambió el override
-            if (array_key_exists('dias_override', $validated)) {
-                $diasEfectivos = $linea->fresh()->dias_override ?? (float) $linea->dias_calculado;
-                $bruto = round($diasEfectivos * ((float) $linea->salario_base / 30.0), 2);
-                $isr   = $this->svc->calcularISR($bruto, (float) $planilla->exencion_isr);
-                $neto  = round($bruto - $isr, 2);
+            // Recalcular montos de esta línea si cambió el override de días o el monto manual
+            if (array_key_exists('dias_override', $validated) || array_key_exists('monto_manual', $validated)) {
+                $f = $linea->fresh();
+                $diasEfectivos = $f->dias_override !== null ? (float) $f->dias_override : (float) $f->dias_calculado;
+                [$bruto, $isr, $neto] = $this->svc->montos($diasEfectivos, (float) $f->salario_base,
+                    $f->monto_manual !== null ? (float) $f->monto_manual : null, (float) $planilla->exencion_isr);
                 $linea->update([
                     'aguinaldo_bruto' => $bruto,
                     'isr_aguinaldo'   => $isr,
@@ -197,6 +202,62 @@ class PlanillaAguinaldoController extends RRHHBaseController
                 'message' => 'Línea actualizada.',
                 'data'    => $linea->fresh(),
             ]);
+        });
+    }
+
+    // ─── Agregar persona a mano ───────────────────────────────────────────────
+
+    /**
+     * POST /rrhh/planillas-aguinaldo/{id}/lineas
+     * Agrega a alguien que no entra automáticamente (p. ej. de honorarios) con el aguinaldo indicado.
+     * Si ya tenía una línea (excluida), la reactiva con ese monto.
+     */
+    public function storeLinea(int $id, Request $request): JsonResponse
+    {
+        return $this->captureAndRespond($request, function () use ($id, $request) {
+            $planilla = PlanillaAguinaldo::findOrFail($id);
+            if ($planilla->estado === 'cerrada') {
+                return response()->json(['success' => false, 'message' => 'No se puede modificar una planilla cerrada.'], 422);
+            }
+            $v = $request->validate([
+                'empleado_id' => 'required|integer',
+                'monto'       => 'required|numeric|min:0.01|max:100000',
+                'notas'       => 'nullable|string|max:500',
+            ]);
+            $emp = DB::connection('pgsql')->table('empleados')->where('id', $v['empleado_id'])
+                ->first(['id', 'fecha_ingreso', 'salario_base']);
+            if (!$emp) {
+                return response()->json(['success' => false, 'message' => 'Empleado no encontrado.'], 422);
+            }
+            $salario = (float) ($emp->salario_base ?? 0);
+            [$bruto, $isr, $neto] = $this->svc->montos(0, $salario, (float) $v['monto'], (float) $planilla->exencion_isr);
+            $datos = [
+                'estado'          => 'activo',
+                'manual'          => true,
+                'monto_manual'    => round((float) $v['monto'], 2),
+                'salario_base'    => $salario,
+                'aguinaldo_bruto' => $bruto,
+                'isr_aguinaldo'   => $isr,
+                'aguinaldo_neto'  => $neto,
+                'override_por'    => Auth::id(),
+                'notas'           => $v['notas'] ?? 'Agregado a mano',
+            ];
+            $linea = PlanillaAguinaldoLinea::where('planilla_aguinaldo_id', $id)->where('empleado_id', $emp->id)->first();
+            if ($linea) {
+                $linea->update($datos);
+            } else {
+                $linea = PlanillaAguinaldoLinea::create($datos + [
+                    'planilla_aguinaldo_id' => $id,
+                    'empleado_id'           => $emp->id,
+                    'fecha_ingreso'         => $emp->fecha_ingreso ? substr((string) $emp->fecha_ingreso, 0, 10) : now()->toDateString(),
+                    'anios_antiguedad'      => 0,
+                    'tramo'                 => 'manual',
+                    'dias_calculado'        => 0,
+                ]);
+            }
+            $this->recalcularTotales($planilla);
+
+            return response()->json(['success' => true, 'message' => 'Persona agregada al aguinaldo.', 'data' => $linea->fresh()]);
         });
     }
 

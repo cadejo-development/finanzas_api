@@ -967,6 +967,7 @@ Route::prefix('rrhh/planillas-aguinaldo')->middleware(['auth:sanctum', 'role:rrh
     Route::put('{id}/cerrar',               [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'cerrar']);
     Route::get('{id}/exportar',             [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'exportar']);
     Route::put('{id}/lineas/{lineaId}',     [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'updateLinea']);
+    Route::post('{id}/lineas',              [\App\Http\Controllers\Api\RRHH\PlanillaAguinaldoController::class, 'storeLinea']);
 });
 
 // ─── RRHH Propinas (solo rrhh_admin) ─────────────────────────────────────────
