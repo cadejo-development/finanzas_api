@@ -116,8 +116,8 @@ class PlanillaLiquidacionController extends Controller
         $fecha = Carbon::parse($v['fecha'])->format('d/m/Y');
         $meses = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
         $periodo = ($pl->quincena == 1 ? '1a' : '2a') . " quincena {$meses[$pl->mes - 1]} {$pl->anio}";
-        $out = fopen('php://temp', 'r+');
-        fputcsv($out, ['Tipo de Transacción', 'Fecha', 'Fecha Aplicación Banco', 'Número Cuenta Bancaria', 'Código Tipo de Cargo/Tipo de Abono',
+        $filas = [];
+        $filas[] = (['Tipo de Transacción', 'Fecha', 'Fecha Aplicación Banco', 'Número Cuenta Bancaria', 'Código Tipo de Cargo/Tipo de Abono',
             'Número Documento', 'Monto', 'Nombre Acreedor (Cargos)', 'Motivo/Observaciones', 'Código Centro de Costo',
             'Codigo Sub-Centro de Costo', 'Cheque Entregado', 'Omitir Generar Contabilización']);
         $n = 0;
@@ -127,13 +127,12 @@ class PlanillaLiquidacionController extends Controller
             if ($monto <= 0) continue;
             $motivo = "Liquidación por {$l->tipo} {$periodo} - código {$l->codigo}: finiquito " . number_format((float) $l->liquido, 2, '.', '')
                 . ($ultima > 0 ? ' + última quincena ' . number_format($ultima, 2, '.', '') : '');
-            fputcsv($out, ['C', $fecha, '', $banco, $che, '', number_format($monto, 2, '.', ''),
+            $filas[] = (['C', $fecha, '', $banco, $che, '', number_format($monto, 2, '.', ''),
                 mb_substr((string) $l->nombre, 0, 150), $motivo, '', '', 'No', 'No']);
             $n++;
         }
         abort_if(!$n, 422, 'No hay cheques que pagar en esta planilla de liquidación.');
-        rewind($out);
-        $csv = mb_convert_encoding(str_replace("\n", "\r\n", stream_get_contents($out)), 'Windows-1252', 'UTF-8');
+        $csv = \App\Services\RRHH\CsvBrilo::armar($filas);
         $nombre = "BAN_LIQUIDACION_{$pl->quincena}Q" . strtoupper($meses[$pl->mes - 1]) . "{$pl->anio}.csv";
         return response($csv, 200, [
             'Content-Type' => 'text/csv; charset=Windows-1252',

@@ -158,18 +158,15 @@ class PartidaPlanillaService
         $head = ['Número Partida', 'Código Tipo Partida', 'Fecha Partida', 'Descripción Partida', 'Bloqueada?',
                  'Cuenta Contable Asiento', 'Descripción Asiento', 'Monto Debe', 'Monto Haber', 'Código Centro de Costo',
                  'Código Sub-Centro de Costo', 'Referencia', 'Fecha Documento', 'Tipo Documento', 'Número Documento'];
-        $out = fopen('php://temp', 'r+');
-        fputcsv($out, $head);
+        $filas = [$head];
         foreach ($p['filas'] as $f) {
-            fputcsv($out, [
+            $filas[] = [
                 $p['numero'], $p['tipo'], $p['fecha'], $p['descripcion'], 'No',
                 $f['cuenta'], ($f['desc'] ?: $p['descripcion']) . (!empty($f['auxiliar']) ? " (aux. {$f['auxiliar']})" : ''),
                 number_format($f['debe'], 2, '.', ''), number_format($f['haber'], 2, '.', ''),
                 $f['ceco'], $f['subceco'], $p['numero'], '', '', '',
-            ]);
+            ];
         }
-        rewind($out);
-        $csv = str_replace("\n", "\r\n", stream_get_contents($out));
-        return mb_convert_encoding($csv, 'Windows-1252', 'UTF-8');
+        return CsvBrilo::armar($filas);
     }
 }

@@ -431,11 +431,7 @@ class CentroReportesController extends Controller
         $head = ['Tipo de Transacción', 'Fecha', 'Fecha Aplicación Banco', 'Número Cuenta Bancaria', 'Código Tipo de Cargo/Tipo de Abono',
             'Número Documento', 'Monto', 'Nombre Acreedor (Cargos)', 'Motivo/Observaciones', 'Código Centro de Costo',
             'Codigo Sub-Centro de Costo', 'Cheque Entregado', 'Omitir Generar Contabilización'];
-        $out = fopen('php://temp', 'r+');
-        fputcsv($out, $head);
-        foreach ($reg as $r) fputcsv($out, $r);
-        rewind($out);
-        $csv = mb_convert_encoding(str_replace("\n", "\r\n", stream_get_contents($out)), 'Windows-1252', 'UTF-8');
+        $csv = \App\Services\RRHH\CsvBrilo::armar(array_merge([$head], $reg));
 
         $nombre = $datos['tipo'] === 'aguinaldo'
             ? "BAN_AGUINALDO_{$datos['anio']}.csv"
