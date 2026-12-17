@@ -185,8 +185,12 @@ class ExpedienteController extends RRHHBaseController
             ->orderByRaw("CASE WHEN estado = 'aprobado' THEN 0 ELSE 1 END")
             ->orderByDesc('fecha_efectiva')->orderByDesc('id')->first();
         if (!$d) return null;
+        // fecha_efectiva guarda el último día trabajado; la baja es efectiva el día siguiente
+        $ultimo = $d->fecha_efectiva ? substr((string) $d->fecha_efectiva, 0, 10) : null;
         return [
-            'fecha'  => $d->fecha_efectiva ? substr((string) $d->fecha_efectiva, 0, 10) : null,
+            'fecha'           => $ultimo,
+            'ultimo_dia'      => $ultimo,
+            'fecha_efectiva'  => $ultimo ? \Carbon\Carbon::parse($ultimo)->addDay()->toDateString() : null,
             'tipo'   => $d->tipo,
             'motivo' => $d->motivo?->nombre,
             'estado' => $d->estado,
