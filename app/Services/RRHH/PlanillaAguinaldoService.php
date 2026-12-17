@@ -59,6 +59,18 @@ class PlanillaAguinaldoService
         return $this->cc($gravado * $tasa);
     }
 
+    /**
+     * Años completos de servicio al corte (por calendario, contando el día del corte).
+     * Ej.: ingreso 13-dic-2025, corte 12-dic-2026 → 1 año; ingreso 14-dic-2025 → 0 (proporcional).
+     */
+    public function aniosCumplidos(Carbon $ingreso, Carbon $corte): int
+    {
+        $fin = $corte->copy()->addDay();
+        $anios = $fin->year - $ingreso->year;
+        if ($fin->format("m-d") < $ingreso->format("m-d")) $anios--;
+        return max(0, $anios);
+    }
+
     /** Determinar tramo según años de antigüedad. */
     public function determinarTramo(float $anios): string
     {
@@ -169,7 +181,7 @@ class PlanillaAguinaldoService
         $diasTrabajados  = $fechaIngreso->diffInDays($corteEfectivo) + 1;
         $aniosAntiguedad = $this->cc($diasTrabajados / 365.0);
 
-        $tramo = $this->determinarTramo($aniosAntiguedad);
+        $tramo = $this->determinarTramo($this->aniosCumplidos($fechaIngreso, $corteEfectivo));
 
         // Proporcional: sin redondeo intermedio → cc() se aplica solo al bruto final
         $diasCalculado = $tramo === 'proporcional'
@@ -362,7 +374,7 @@ class PlanillaAguinaldoService
 
             $diasTrabajados  = $fechaIngreso->diffInDays($corteEfectivo) + 1;
             $aniosAntiguedad = $this->cc($diasTrabajados / 365.0);
-            $tramo           = $this->determinarTramo($aniosAntiguedad);
+            $tramo           = $this->determinarTramo($this->aniosCumplidos($fechaIngreso, $corteEfectivo));
             $diasCalculado   = $tramo === 'proporcional'
                 ? $diasTrabajados / 365.0 * 15.0
                 : $this->diasSegunTramo($tramo, $aniosAntiguedad, $fechaIngreso, $corteEfectivo);
