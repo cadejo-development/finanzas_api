@@ -888,6 +888,7 @@ Route::prefix('rrhh/planillas')->middleware(['auth:sanctum', 'role:rrhh_admin,co
     Route::post('{id}/horas-brilo',                            [PlanillasController::class, 'horasBrilo']);
     Route::get('{id}/exportar',                     [PlanillasController::class, 'exportar']);
     Route::get('{id}/bancos',                       [PlanillasController::class, 'bancos']);
+    Route::get('{id}/acciones',                     [PlanillasController::class, 'acciones']);
     Route::get('{id}/boleta/{empleadoId}',          [PlanillasController::class, 'boletaPdf']);
 });
 

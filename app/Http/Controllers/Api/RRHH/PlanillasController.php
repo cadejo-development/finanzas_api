@@ -2261,6 +2261,99 @@ class PlanillasController extends RRHHBaseController
      * Retorna las ODD aplicadas en esta planilla (desde planilla_movimientos),
      * agrupadas por empleado y acreedor, listas para el pivot del tab Bancos.
      */
+    /**
+     * GET /rrhh/planillas/{id}/acciones
+     * Resumen por empleado de las acciones que entran en la quincena (permisos, incapacidades,
+     * vacaciones, ausencias, suspensiones y séptimos), con los mismos criterios del cálculo,
+     * para corroborar los días laborados de cada línea antes de calcular o aprobar.
+     */
+    public function acciones(int $id): JsonResponse
+    {
+        $planilla = Planilla::findOrFail($id);
+        $desde = Carbon::parse($planilla->fecha_inicio)->startOfDay();
+        $hasta = Carbon::parse($planilla->fecha_fin)->startOfDay();
+        $diasQ = PlanillaCalculatorService::DIAS_QUINCENA;
+
+        $lineas = DB::connection('rrhh')->table('planilla_lineas')->where('planilla_id', $id)->where('estado', 'activo')
+            ->get(['empleado_id', 'dias_laborados', 'dias_quincena']);
+        $ids = $lineas->pluck('empleado_id')->map(fn ($v) => (int) $v)->all();
+        if (!$ids) return response()->json(['success' => true, 'data' => ['filas' => [], 'desde' => $desde->toDateString(), 'hasta' => $hasta->toDateString()]]);
+
+        $svc = $this->svc;
+        [$a, $m, $q] = [(int) $planilla->anio, (int) $planilla->mes, (int) $planilla->quincena];
+        $rangos = $svc->rangosContratados($ids, $desde, $hasta);
+        $permisos = $svc->getPermisos($ids, $desde, $hasta);
+        $incap = $svc->getIncapacidades($ids, $desde, $hasta);
+        $vac = $svc->getVacaciones($ids, $desde, $hasta);
+        $aus = $svc->faltasEnRango($svc->sinDiasIncapacitados($svc->getAusencias($ids, $desde, $hasta)
+            ->concat($svc->getFaltasPendientes('ausencia', $ids, $a, $m, $q, $desde))), $rangos, fn ($x) => (int) $x->empleado_id);
+        $sus = $svc->faltasEnRango($svc->getSuspensiones($ids, $desde, $hasta)
+            ->concat($svc->getFaltasPendientes('suspension', $ids, $a, $m, $q, $desde)), $rangos,
+            fn ($x) => (int) ($x->amonestacion?->empleado_id ?? $x->empleado_id ?? 0));
+        $septAplic = $svc->getSeptimosAplicados($ids, $a, $m, $q, $desde);
+        $ajustes = DB::connection('rrhh')->table('planilla_movimientos')->where('planilla_id', $id)
+            ->where('tipo', 'ajuste_dias')->where('estado', 'activo')->pluck('empleado_id')->map(fn ($v) => (int) $v)->flip();
+        $bajas = DB::connection('rrhh')->table('desvinculaciones')->whereIn('empleado_id', $ids)->where('estado', 'aprobado')
+            ->whereBetween('fecha_efectiva', [$desde->toDateString(), $hasta->toDateString()])
+            ->get(['empleado_id', 'tipo', 'fecha_efectiva'])->keyBy('empleado_id');
+        $emps = DB::connection('pgsql')->table('empleados as e')
+            ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+            ->whereIn('e.id', $ids)->get(['e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'e.fecha_ingreso', 's.nombre as sucursal', 'c.nombre as cargo'])
+            ->keyBy('id');
+        $dias = fn ($p) => (float) ($p->dias ?? ($p->horas_solicitadas ? $p->horas_solicitadas / 8 : 0));
+
+        $filas = [];
+        foreach ($lineas as $l) {
+            $eid = (int) $l->empleado_id;
+            $e = $emps[$eid] ?? null;
+            [$ri, $rf] = $rangos[$eid] ?? [$desde->toDateString(), $hasta->toDateString()];
+            $ini = Carbon::parse($ri); $fin = Carbon::parse($rf);
+
+            $pCon = $permisos->where('empleado_id', $eid)->filter(fn ($p) => !($p->tipoPermiso && $p->tipoPermiso->categoria === 'sin_goce'));
+            $pSin = $permisos->where('empleado_id', $eid)->filter(fn ($p) => $p->tipoPermiso && $p->tipoPermiso->categoria === 'sin_goce');
+            $isss = 0; $isssEmpresa = 0; $priv = 0;
+            foreach ($incap->where('empleado_id', $eid) as $i) {
+                $d = $svc->diasSolapados($i->fecha_inicio, $i->fecha_fin, $ini, $fin);
+                if ($d <= 0) continue;
+                if ($i->tipo_institucion === 'isss') {
+                    $isss += $d;
+                    $isssEmpresa += $svc->diasSolapados($i->fecha_inicio, Carbon::parse($i->fecha_inicio)->addDays(2), $ini, $fin);
+                } else $priv += $d;
+            }
+            $vacDias = 0;
+            foreach ($vac->where('empleado_id', $eid) as $v) $vacDias += $svc->diasSolapados($v->fecha_inicio, $v->fecha_fin, $ini, $fin);
+            $ausE = $aus->where('empleado_id', $eid);
+            $susE = $sus->filter(fn ($x) => (int) ($x->amonestacion?->empleado_id ?? 0) === $eid);
+            $sept = count(array_diff(\App\Services\RRHH\PlanillaSalariosService::semanasConAusencia(collect($ausE->all())->concat($susE->all())), array_keys($septAplic[$eid] ?? [])));
+
+            $efectivos = min($diasQ, max(0, $ini->diffInDays($fin) + 1));
+            $noTrab = $svc->calcDiasNoTrabajados($eid, $permisos, $incap, $vac, $aus, $sus, $ini, $fin, $septAplic[$eid] ?? []);
+            $esperado = round(min($diasQ, max(0, $efectivos - $noTrab)), 2);
+            $planillaDias = round((float) $l->dias_laborados, 2);
+            $ingresoQ = $e && $e->fecha_ingreso && substr((string) $e->fecha_ingreso, 0, 10) >= $desde->toDateString()
+                && substr((string) $e->fecha_ingreso, 0, 10) <= $hasta->toDateString() ? substr((string) $e->fecha_ingreso, 0, 10) : null;
+            $baja = $bajas[$eid] ?? null;
+
+            $filas[] = [
+                'empleado_id' => $eid, 'codigo' => $e->codigo ?? null,
+                'nombre' => $e ? trim($e->nombres . ' ' . $e->apellidos) : "Empleado #{$eid}",
+                'sucursal' => $e->sucursal ?? null, 'cargo' => $e->cargo ?? null,
+                'permisos_con_goce' => $pCon->count(), 'dias_permiso_con_goce' => round($pCon->sum($dias), 2),
+                'permisos_sin_goce' => $pSin->count(), 'dias_permiso_sin_goce' => round($pSin->sum($dias), 2),
+                'dias_incapacidad_isss' => $isss, 'dias_isss_paga_empresa' => $isssEmpresa, 'dias_incapacidad_privada' => $priv,
+                'dias_vacaciones' => $vacDias,
+                'ausencias' => $ausE->count(), 'ausencias_anteriores' => $ausE->filter(fn ($x) => !empty($x->pendiente_anterior))->count(),
+                'suspensiones' => $susE->count(), 'septimos' => $sept,
+                'ingreso' => $ingresoQ, 'baja' => $baja ? ['tipo' => $baja->tipo, 'ultimo_dia' => substr((string) $baja->fecha_efectiva, 0, 10)] : null,
+                'dias_contratados' => $efectivos, 'dias_descuento' => round($noTrab, 2),
+                'dias_segun_acciones' => $esperado, 'dias_planilla' => $planillaDias,
+                'ajuste_manual' => isset($ajustes[$eid]),
+                'diferencia' => round($planillaDias - $esperado, 2),
+            ];
+        }
+        usort($filas, fn ($x, $y) => [(string) $x['sucursal'], (string) $x['nombre']] <=> [(string) $y['sucursal'], (string) $y['nombre']]);
+        return response()->json(['success' => true, 'data' => ['filas' => $filas, 'desde' => $desde->toDateString(), 'hasta' => $hasta->toDateString()]]);
+    }
     public function bancos(int $id): JsonResponse
     {
         $planilla = Planilla::with('lineas')->findOrFail($id);
