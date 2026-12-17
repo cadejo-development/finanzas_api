@@ -174,6 +174,22 @@ class ExpedienteController extends RRHHBaseController
             'fecha_contrato_indefinido' => $fechaContratoIndefinido,
             'salario_base'            => $empleado->salario_base !== null ? (float) $empleado->salario_base : null,
             'salario_manual'          => (bool) ($empleado->salario_manual ?? false),
+            'baja'                    => $empleado->activo ? null : self::datosBaja((int) $empleado->id),
+        ];
+    }
+
+    /** Fecha, tipo y motivo de la última desvinculación aprobada (para personas dadas de baja). */
+    private static function datosBaja(int $empleadoId): ?array
+    {
+        $d = Desvinculacion::with('motivo')->where('empleado_id', $empleadoId)
+            ->orderByRaw("CASE WHEN estado = 'aprobado' THEN 0 ELSE 1 END")
+            ->orderByDesc('fecha_efectiva')->orderByDesc('id')->first();
+        if (!$d) return null;
+        return [
+            'fecha'  => $d->fecha_efectiva ? substr((string) $d->fecha_efectiva, 0, 10) : null,
+            'tipo'   => $d->tipo,
+            'motivo' => $d->motivo?->nombre,
+            'estado' => $d->estado,
         ];
     }
 
