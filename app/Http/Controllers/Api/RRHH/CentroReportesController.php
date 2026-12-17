@@ -290,13 +290,12 @@ class CentroReportesController extends Controller
         $t = DB::connection('rrhh')->table('remesas_banco');
         $propio = (clone $t)->where(['tipo' => $tipo, 'anio' => $anio, 'mes' => $mes, 'quincena' => $q])->value('numero');
         if ($propio) return (int) $propio;
-        // Aguinaldo: fuera de los bloques quincenales, toma el siguiente número libre
-        if (!isset(self::BAC_ORDEN[$tipo])) return max(self::BAC_ULTIMO_BRILO, (int) (clone $t)->max('numero')) + 1;
         $hermana = (clone $t)->where(['anio' => $anio, 'mes' => $mes, 'quincena' => $q])->whereIn('tipo', array_keys(self::BAC_ORDEN))->first(['tipo', 'numero']);
         $base = $hermana
             ? $hermana->numero - self::BAC_ORDEN[$hermana->tipo]
             : max(self::BAC_ULTIMO_BRILO, (int) (clone $t)->max('numero')) + 1;
-        return $base + self::BAC_ORDEN[$tipo];
+        // Aguinaldo: después del bloque de su quincena (salarios, propinas, honorarios)
+        return $base + (self::BAC_ORDEN[$tipo] ?? count(self::BAC_ORDEN));
     }
 
     /**
