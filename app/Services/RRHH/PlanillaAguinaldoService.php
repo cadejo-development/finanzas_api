@@ -177,9 +177,24 @@ class PlanillaAguinaldoService
             ->whereIn('estado', ['en_prueba', 'aprobado'])
             ->selectRaw('empleado_id, MIN(fecha_inicio) as ini')->groupBy('empleado_id')
             ->pluck('ini', 'empleado_id');
+        // Honorario de prueba que terminó al entrar a salarios (fecha_fin = día anterior o el mismo día)
+        $honPrevio = DB::connection('pgsql')->table('empleado_tipo_planilla as etp')
+            ->join('tipo_planilla as tp', 'tp.id', '=', 'etp.tipo_planilla_id')
+            ->where('tp.slug', 'honorarios')
+            ->whereIn('etp.empleado_id', $empleados->pluck('id')->all() ?: [0])
+            ->whereNotNull('etp.fecha_inicio')->whereNotNull('etp.fecha_fin')
+            ->get(['etp.empleado_id', 'etp.fecha_inicio', 'etp.fecha_fin'])
+            ->groupBy('empleado_id');
         foreach ($empleados as $e) {
             $ing = substr((string) $e->fecha_ingreso, 0, 10);
             $ini = isset($inicioPrueba[$e->id]) ? substr((string) $inicioPrueba[$e->id], 0, 10) : null;
+            foreach ($honPrevio[$e->id] ?? [] as $h) {
+                $hFin = substr((string) $h->fecha_fin, 0, 10);
+                $hIni = substr((string) $h->fecha_inicio, 0, 10);
+                if ($hFin >= Carbon::parse($ing)->subDays(2)->toDateString() && $hIni < $ing && (!$ini || $hIni < $ini)) {
+                    $ini = $hIni;
+                }
+            }
             if ($ini && $ini < $ing) $e->fecha_ingreso = $ini;
         }
         $pago = $fechaPago ? substr((string) $fechaPago, 0, 10) : null;
