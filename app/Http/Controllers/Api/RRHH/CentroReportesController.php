@@ -180,12 +180,17 @@ class CentroReportesController extends Controller
     public function remesaBanco(Request $request): JsonResponse
     {
         $v = $request->validate([
-            'tipo'     => 'required|in:' . implode(',', self::TIPOS),
+            'tipo'     => 'required|in:' . implode(',', [...self::TIPOS, 'aguinaldo']),
             'anio'     => 'required|integer|min:2020|max:2099',
-            'mes'      => 'required|integer|min:1|max:12',
-            'quincena' => 'required|integer|in:1,2',
+            'mes'      => 'required_unless:tipo,aguinaldo|nullable|integer|min:1|max:12',
+            'quincena' => 'required_unless:tipo,aguinaldo|nullable|integer|in:1,2',
         ]);
+        // Aguinaldo: una planilla por año (se registra como diciembre, 1a quincena)
+        if ($v['tipo'] === 'aguinaldo') { $v['mes'] = 12; $v['quincena'] = 1; }
         [$anio, $mes, $q, $tipo] = [(int) $v['anio'], (int) $v['mes'], (int) $v['quincena'], $v['tipo']];
+        $agu = $tipo === 'aguinaldo'
+            ? DB::connection('rrhh')->table('planilla_aguinaldo')->where('anio', $anio)->first(['id', 'fecha_pago', 'fecha_corte'])
+            : null;
 
         $planilla = match ($tipo) {
             'salarios' => DB::connection('rrhh')->table('planilla_lineas as pl')
@@ -204,6 +209,9 @@ class CentroReportesController extends Controller
                 ->where('p.mes', $q === 1 ? ($mes === 1 ? 12 : $mes - 1) : $mes)
                 ->where('p.quincena', $q === 1 ? 2 : 1)->where('d.incluido', true)
                 ->groupBy('d.empleado_id')->selectRaw('d.empleado_id, SUM(COALESCE(d.total_propina,0)) AS liquido')->pluck('liquido', 'empleado_id'),
+            'aguinaldo' => DB::connection('rrhh')->table('planilla_aguinaldo_lineas')
+                ->where('planilla_aguinaldo_id', $agu->id ?? 0)->where('estado', 'activo')
+                ->groupBy('empleado_id')->selectRaw('empleado_id, SUM(aguinaldo_neto) AS liquido')->pluck('liquido', 'empleado_id'),
         };
 
         $ids = $planilla->keys()->all();
@@ -212,7 +220,8 @@ class CentroReportesController extends Controller
         $enLiquidacion = collect();
         // Salarios/honorarios: quien renunció o abandonó cobra con el cheque del finiquito (entrevista de salida)
         if ($ids) {
-            $diaPago = $q === 1 ? Carbon::create($anio, $mes, 15) : Carbon::create($anio, $mes, 1)->endOfMonth()->startOfDay();
+            $diaPago = $agu ? Carbon::parse($agu->fecha_pago ?? $agu->fecha_corte ?? "{$anio}-12-20")
+                : ($q === 1 ? Carbon::create($anio, $mes, 15) : Carbon::create($anio, $mes, 1)->endOfMonth()->startOfDay());
             $ingresos = DB::connection('pgsql')->table('empleados')->whereIn('id', $ids)->pluck('fecha_ingreso', 'id');
             $enLiquidacion = DB::connection('rrhh')->table('desvinculaciones')->whereIn('empleado_id', $ids)
                 ->when($tipo !== 'propinas', fn ($w) => $w->whereIn('tipo', ['renuncia', 'abandono']))
@@ -281,7 +290,9 @@ class CentroReportesController extends Controller
         $t = DB::connection('rrhh')->table('remesas_banco');
         $propio = (clone $t)->where(['tipo' => $tipo, 'anio' => $anio, 'mes' => $mes, 'quincena' => $q])->value('numero');
         if ($propio) return (int) $propio;
-        $hermana = (clone $t)->where(['anio' => $anio, 'mes' => $mes, 'quincena' => $q])->first(['tipo', 'numero']);
+        // Aguinaldo: fuera de los bloques quincenales, toma el siguiente número libre
+        if (!isset(self::BAC_ORDEN[$tipo])) return max(self::BAC_ULTIMO_BRILO, (int) (clone $t)->max('numero')) + 1;
+        $hermana = (clone $t)->where(['anio' => $anio, 'mes' => $mes, 'quincena' => $q])->whereIn('tipo', array_keys(self::BAC_ORDEN))->first(['tipo', 'numero']);
         $base = $hermana
             ? $hermana->numero - self::BAC_ORDEN[$hermana->tipo]
             : max(self::BAC_ULTIMO_BRILO, (int) (clone $t)->max('numero')) + 1;
@@ -316,7 +327,7 @@ class CentroReportesController extends Controller
         $numero = str_pad((string) $num, 4, '0', STR_PAD_LEFT);
         $v['numero'] = $num;
         $fecha  = Carbon::parse($v['fecha'])->format('Ymd');
-        $desc   = ['salarios' => 'PLANILLA DE SALARIOS', 'honorarios' => 'PLANILLA DE HONORARIOS', 'propinas' => 'PLANILLA DE PROPINA'][$datos['tipo']];
+        $desc   = ['salarios' => 'PLANILLA DE SALARIOS', 'honorarios' => 'PLANILLA DE HONORARIOS', 'propinas' => 'PLANILLA DE PROPINA', 'aguinaldo' => 'PLANILLA DE AGUINALDO'][$datos['tipo']];
 
         $trans = collect($datos['filas'])->filter(fn ($r) => $r['forma_pago'] === 'Transferencia' && $r['numero_cuenta'] !== '')
             ->sortBy(fn ($r) => str_pad((string) $r['codigo'], 10, '0', STR_PAD_LEFT))->values();
@@ -350,9 +361,11 @@ class CentroReportesController extends Controller
         ]);
 
         $txt = mb_convert_encoding(implode("\r\n", array_merge([$enc], $lineas)) . "\r\n", 'ISO-8859-1', 'UTF-8');
-        $tipo = ['salarios' => 'SALARIOS', 'honorarios' => 'HONORARIOS', 'propinas' => 'PROPINA'][$datos['tipo']];
+        $tipo = ['salarios' => 'SALARIOS', 'honorarios' => 'HONORARIOS', 'propinas' => 'PROPINA', 'aguinaldo' => 'AGUINALDO'][$datos['tipo']];
         $meses = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
-        $nombre = "{$v['numero']}_PLANILLA {$tipo}_{$datos['quincena']}Q{$meses[$datos['mes'] - 1]}{$datos['anio']}.PRN";
+        $nombre = $datos['tipo'] === 'aguinaldo'
+            ? "{$v['numero']}_PLANILLA AGUINALDO_{$datos['anio']}.PRN"
+            : "{$v['numero']}_PLANILLA {$tipo}_{$datos['quincena']}Q{$meses[$datos['mes'] - 1]}{$datos['anio']}.PRN";
 
         return response($txt, 200, [
             'Content-Type'        => 'text/plain; charset=ISO-8859-1',
@@ -387,8 +400,9 @@ class CentroReportesController extends Controller
 
         $fecha  = Carbon::parse($v['fecha'])->format('d/m/Y');
         $meses  = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
-        $nomTipo = ['salarios' => 'salarios', 'honorarios' => 'honorarios', 'propinas' => 'propinas'][$datos['tipo']];
-        $periodo = ($datos['quincena'] == 1 ? '1a' : '2a') . " quincena {$meses[$datos['mes'] - 1]} {$datos['anio']}";
+        $nomTipo = ['salarios' => 'salarios', 'honorarios' => 'honorarios', 'propinas' => 'propinas', 'aguinaldo' => 'aguinaldo'][$datos['tipo']];
+        $periodo = $datos['tipo'] === 'aguinaldo' ? (string) $datos['anio']
+            : ($datos['quincena'] == 1 ? '1a' : '2a') . " quincena {$meses[$datos['mes'] - 1]} {$datos['anio']}";
         $remesa  = DB::connection('rrhh')->table('remesas_banco')
             ->where(['tipo' => $datos['tipo'], 'anio' => $datos['anio'], 'mes' => $datos['mes'], 'quincena' => $datos['quincena']])->first();
         $doc = (string) ($remesa->numero ?? $datos['correlativo']);
@@ -424,7 +438,9 @@ class CentroReportesController extends Controller
         rewind($out);
         $csv = mb_convert_encoding(str_replace("\n", "\r\n", stream_get_contents($out)), 'Windows-1252', 'UTF-8');
 
-        $nombre = 'BAN_' . strtoupper($nomTipo) . "_{$datos['quincena']}Q" . strtoupper($meses[$datos['mes'] - 1]) . $datos['anio'] . '.csv';
+        $nombre = $datos['tipo'] === 'aguinaldo'
+            ? "BAN_AGUINALDO_{$datos['anio']}.csv"
+            : 'BAN_' . strtoupper($nomTipo) . "_{$datos['quincena']}Q" . strtoupper($meses[$datos['mes'] - 1]) . $datos['anio'] . '.csv';
         return response($csv, 200, [
             'Content-Type'        => 'text/csv; charset=Windows-1252',
             'Content-Disposition' => 'attachment; filename="' . $nombre . '"',
