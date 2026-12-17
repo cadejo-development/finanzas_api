@@ -26,7 +26,7 @@ return new class extends Migration
         if (!Schema::connection('rrhh')->hasTable('planilla_movimientos')) return;
         $rr = DB::connection('rrhh');
         $pl = $rr->table('planillas')->where('anio', 2026)->where('mes', 12)->where('quincena', 1)
-            ->where('estado', 'borrador')->first(['id']);
+            ->where('estado', 'borrador')->where('id', 12)->first(['id']);
         if (!$pl) return;
 
         $ids = DB::connection('pgsql')->table('empleados')->whereIn('codigo', array_keys(self::DESC))->pluck('id', 'codigo');
