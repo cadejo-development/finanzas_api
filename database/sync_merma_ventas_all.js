@@ -68,7 +68,6 @@ async function syncUno(pool, pgPool, sucBriloId, suc, fecha, cervezas, presentac
     LEFT  JOIN olComun.dbo.CategoriasProductos  CPR WITH (NOLOCK) ON CPR.cprId   = PRO.cprId
     WHERE MCT.mctrstEliminado = 0
       AND DET.dctrstEliminado = 0
-      AND DET.dctrstIdModificadorDe IS NULL
       AND MCT.sucIdOrigenSync = ${sucBriloId}
       AND CPR.cprNombre = 'Cerveza Draft'
       AND CAST(MCT.mctrstFecHoraCerrada AT TIME ZONE 'UTC'
@@ -99,7 +98,7 @@ async function syncUno(pool, pgPool, sucBriloId, suc, fecha, cervezas, presentac
       return 0;
     }
 
-    let insertados = 0, sinMapeo = 0, aOtros = 0;
+    let insertados = 0, sinMapeo = 0;
 
     for (const row of result.recordset) {
       const nombreNorm = row.producto_nombre
@@ -108,7 +107,7 @@ async function syncUno(pool, pgPool, sucBriloId, suc, fecha, cervezas, presentac
 
       const cerveza = cervezas.find(c =>
         nombreNorm.toLowerCase().includes(c.nombre.toLowerCase())
-      ) ?? cervezas.find(c => c.nombre === 'Otros barriles');
+      );
       if (!cerveza) { sinMapeo++; continue; }
 
       const matchOz = nombreNorm.match(/(\d+(?:\.\d+)?)\s*oz/i);
@@ -132,11 +131,10 @@ async function syncUno(pool, pgPool, sucBriloId, suc, fecha, cervezas, presentac
         [invId, cerveza.id, pres?.id ?? null, presLabel ?? row.producto_nombre,
          row.producto_nombre, row.cantidad, ozTotal, fecha, sucBriloId]
       );
-      if (cerveza.nombre === 'Otros barriles') aOtros++;
       insertados++;
     }
 
-    const extra = [sinMapeo > 0 ? `${sinMapeo} sin mapeo` : '', aOtros > 0 ? `${aOtros} → Otros barriles` : ''].filter(Boolean).join(', ');
+    const extra = sinMapeo > 0 ? `${sinMapeo} sin mapeo` : '';
     console.log(`    [${suc.nombre}] inv=${invId} (${invRes.rows[0].estado}) → ${insertados} registros${extra ? `, ${extra}` : ''}`);
     return insertados;
   } finally {
