@@ -160,10 +160,17 @@ class SolicitudEmailController extends Controller
         // Días Cadejo aprobados: descontar saldo (el flujo web lo hace en PermisosController::update)
         if ($tipo === 'permiso' && $nuevoEstado === 'aprobado') {
             $solicitud->load('tipoPermiso');
-            if ($solicitud->tipoPermiso?->codigo === 'dias_cadejo') {
+            if ($solicitud->tipoPermiso?->categoria === 'cadejo') {
                 $dias = (float) ($solicitud->dias ?? 1);
                 $anio = (int) \Carbon\Carbon::parse($solicitud->fecha)->year;
                 SaldoCadejoService::descontar($solicitud->empleado_id, $dias, $anio);
+            }
+            // Aprobado desde el correo por el jefe inmediato → aviso a RRHH
+            if (in_array($solicitud->tipoPermiso?->categoria, ['personal', 'sin_goce', 'cadejo'], true)) {
+                $jefeNombre = $solicitud->jefe_id
+                    ? DB::connection('pgsql')->table('empleados')->where('id', $solicitud->jefe_id)->selectRaw("TRIM(nombres || ' ' || apellidos) AS n")->value('n')
+                    : null;
+                \App\Services\RRHH\PermisoNotificador::aprobadoARrhh($solicitud, ($jefeNombre ?: 'Jefe inmediato') . ' (desde el correo)');
             }
         }
 

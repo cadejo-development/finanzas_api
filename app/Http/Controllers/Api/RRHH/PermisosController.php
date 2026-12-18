@@ -153,6 +153,11 @@ class PermisosController extends RRHHBaseController
                 );
             }
 
+            // Aprobado de una vez por el jefe inmediato → aviso a RRHH
+            if ($soloJefeInmediato && $estadoInicial === 'aprobado') {
+                \App\Services\RRHH\PermisoNotificador::aprobadoARrhh($permiso, Auth::user()->name ?? Auth::user()->email);
+            }
+
             $arr = $this->enrichWithEmpleadoData([$permiso->toArray()]);
 
             // Siempre notificar a gerenciaops cuando se registra un día cadejo en restaurante
@@ -248,6 +253,12 @@ class PermisosController extends RRHHBaseController
                 } elseif ($nuevoEstado === 'rechazado' && $estadoAnterior === 'aprobado') {
                     SaldoCadejoService::devolver($permiso->empleado_id, $dias, $anio);
                 }
+            }
+
+            // Aprobado por el jefe inmediato → aviso a RRHH
+            if (($validated['estado'] ?? null) === 'aprobado' && $estadoAnterior !== 'aprobado'
+                && in_array($permiso->tipoPermiso?->categoria, self::CAT_JEFE_INMEDIATO, true)) {
+                \App\Services\RRHH\PermisoNotificador::aprobadoARrhh($permiso, Auth::user()->name ?? Auth::user()->email);
             }
 
             $arr = $this->enrichWithEmpleadoData([$permiso->toArray()]);
