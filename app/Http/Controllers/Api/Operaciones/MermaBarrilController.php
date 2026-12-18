@@ -810,21 +810,32 @@ class MermaBarrilController extends Controller
             ->when($cervezaId, fn($q) => $q->where('cerveza_id', $cervezaId))
             ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
 
-        // Con filtro de cerveza, cocina/otros/mfisica no tienen desglose por cerveza → se omiten
-        $cocina = $cervezaId ? collect() : DB::connection('compras')->table('merma_cocina')
-            ->selectRaw('inventario_id, SUM(oz_calculado) AS oz')
+        // cocina y otros: filtrados por cerveza si aplica (ambas tablas tienen cerveza_id)
+        $cocina = DB::connection('compras')->table('merma_cocina')
+            ->selectRaw('inventario_id, SUM(CAST(oz_calculado AS DECIMAL(10,4))) AS oz')
             ->whereIn('inventario_id', $ids)
+            ->when($cervezaId, fn($q) => $q->where('cerveza_id', $cervezaId))
             ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
 
-        $otros = $cervezaId ? collect() : DB::connection('compras')->table('merma_otros_usos')
-            ->selectRaw('inventario_id, SUM(oz_calculado) AS oz')
+        $otros = DB::connection('compras')->table('merma_otros_usos')
+            ->selectRaw('inventario_id, SUM(CAST(oz_calculado AS DECIMAL(10,4))) AS oz')
             ->whereIn('inventario_id', $ids)
+            ->when($cervezaId, fn($q) => $q->where('cerveza_id', $cervezaId))
             ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
 
-        $mfisica = $cervezaId ? collect() : DB::connection('compras')->table('merma_fisica')
+        // mfisica: siempre se carga; con filtro cerveza se asigna proporcionalmente según ventas
+        $mfisica = DB::connection('compras')->table('merma_fisica')
             ->selectRaw('inventario_id, oz_calculado AS oz')
             ->whereIn('inventario_id', $ids)
             ->pluck('oz', 'inventario_id');
+
+        // total ventas por inventario (todas las cervezas) — para proporción de mfisica con filtro
+        $ventasTotalInv = $cervezaId
+            ? DB::connection('compras')->table('merma_ventas_brilo')
+                ->selectRaw('inventario_id, SUM(oz_efectivas) AS oz')
+                ->whereIn('inventario_id', $ids)
+                ->groupBy('inventario_id')->pluck('oz', 'inventario_id')
+            : collect();
 
         $itemsPorCerveza = DB::connection('compras')->table('merma_inv_items')
             ->selectRaw('cerveza_id, SUM(inicial_oz) AS oz')
@@ -842,7 +853,7 @@ class MermaBarrilController extends Controller
         $sucursalesNombres = \App\Models\Sucursal::select('id', 'nombre')->pluck('nombre', 'id');
 
         // ── Rows por inventario ──────────────────────────────────────────
-        $rows = $invs->map(function ($inv) use ($fisicos, $finales, $entradas, $ventas, $cocina, $otros, $mfisica) {
+        $rows = $invs->map(function ($inv) use ($fisicos, $finales, $entradas, $ventas, $cocina, $otros, $mfisica, $ventasTotalInv, $cervezaId) {
             $inicialOz   = (float)($fisicos[$inv->id]  ?? 0);
             $entradasOz  = (float)($entradas[$inv->id] ?? 0);
             $finalOz     = (float)($finales[$inv->id]  ?? 0);
@@ -850,7 +861,14 @@ class MermaBarrilController extends Controller
             $ventasOz    = (float)($ventas[$inv->id]   ?? 0);
             $cocinaOz    = (float)($cocina[$inv->id]   ?? 0);
             $otrosOz     = (float)($otros[$inv->id]    ?? 0);
-            $mfOz        = (float)($mfisica[$inv->id]  ?? 0);
+            // merma de servicio: proporcional por cerveza si hay filtro (ventas_cerveza / ventas_total)
+            $mfTotal     = (float)($mfisica[$inv->id]  ?? 0);
+            if ($cervezaId) {
+                $vTotal  = (float)($ventasTotalInv[$inv->id] ?? 0);
+                $mfOz    = $vTotal > 0 ? $mfTotal * ($ventasOz / $vTotal) : 0;
+            } else {
+                $mfOz    = $mfTotal;
+            }
             // merma no explicada = disponible - ventas - cocina - otros - mfisica - final
             $netaOz      = $fisicoOz - $ventasOz - $cocinaOz - $otrosOz - $mfOz - $finalOz;
             $consumoOz   = $fisicoOz - $finalOz;
