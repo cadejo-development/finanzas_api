@@ -881,18 +881,22 @@ class MermaBarrilController extends Controller
         $peorSuc   = $porSucursal->last();
 
         // ── Causas ───────────────────────────────────────────────────────
-        $totalFisico  = round((float)$rows->sum('fisico_oz'), 1);
+        $totalFisico    = round((float)$rows->sum('fisico_oz'), 1);
+        $totalConsumo   = round((float)$rows->sum('consumo_oz'), 1);  // lo que realmente se consumió
         $causas = [
-            'fisico_oz'  => $totalFisico,
-            'breakdown'  => array_values(array_filter([
+            'fisico_oz'    => $totalFisico,
+            'consumido_oz' => $totalConsumo,
+            'breakdown'    => array_values(array_filter([
                 ['causa' => 'No explicada', 'oz' => round((float)$rows->sum('neta_oz'), 1),
-                 'pct' => $totalFisico > 0 ? round((float)$rows->sum('neta_oz') / $totalFisico * 100, 2) : 0],
+                 'pct' => $totalConsumo > 0 ? round((float)$rows->sum('neta_oz') / $totalConsumo * 100, 2) : 0],
+                ['causa' => 'Ventas', 'oz' => round((float)$rows->sum('ventas_oz'), 1),
+                 'pct' => $totalConsumo > 0 ? round((float)$rows->sum('ventas_oz') / $totalConsumo * 100, 2) : 0],
                 ['causa' => 'Cocina',       'oz' => round((float)$rows->sum('cocina_oz'), 1),
-                 'pct' => $totalFisico > 0 ? round((float)$rows->sum('cocina_oz') / $totalFisico * 100, 2) : 0],
+                 'pct' => $totalConsumo > 0 ? round((float)$rows->sum('cocina_oz') / $totalConsumo * 100, 2) : 0],
                 ['causa' => 'Otros usos',   'oz' => round((float)$rows->sum('otros_oz'), 1),
-                 'pct' => $totalFisico > 0 ? round((float)$rows->sum('otros_oz') / $totalFisico * 100, 2) : 0],
+                 'pct' => $totalConsumo > 0 ? round((float)$rows->sum('otros_oz') / $totalConsumo * 100, 2) : 0],
                 ['causa' => 'Merma de servicio', 'oz' => round((float)$rows->sum('mfisica_oz'), 1),
-                 'pct' => $totalFisico > 0 ? round((float)$rows->sum('mfisica_oz') / $totalFisico * 100, 2) : 0],
+                 'pct' => $totalConsumo > 0 ? round((float)$rows->sum('mfisica_oz') / $totalConsumo * 100, 2) : 0],
             ])),
         ];
 
