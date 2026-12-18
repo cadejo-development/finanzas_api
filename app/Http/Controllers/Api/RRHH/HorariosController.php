@@ -91,6 +91,7 @@ class HorariosController extends RRHHBaseController
                     'id'          => $h->id,
                     'hora_inicio' => $h->hora_inicio ? substr($h->hora_inicio, 0, 5) : null,
                     'hora_fin'    => $h->hora_fin    ? substr($h->hora_fin,    0, 5) : null,
+                    'cruza_dia'   => (bool) ($h->cruza_dia ?? false),
                     'tipo'        => $h->tipo,
                     'parte'       => $h->parte ?? 1,
                     'notas'       => $h->notas,
@@ -660,6 +661,7 @@ class HorariosController extends RRHHBaseController
             $dias[$fecha][] = [
                 'hora_inicio' => $h->hora_inicio ? substr($h->hora_inicio, 0, 5) : null,
                 'hora_fin'    => $h->hora_fin    ? substr($h->hora_fin,    0, 5) : null,
+                'cruza_dia'   => (bool) ($h->cruza_dia ?? false),
                 'tipo'        => $h->tipo,
                 'parte'       => $h->parte ?? 1,
                 'notas'       => $h->notas,
@@ -704,6 +706,7 @@ class HorariosController extends RRHHBaseController
                 'registros.*.parte'        => 'required|integer|min:1|max:3',
                 'registros.*.hora_inicio'  => 'nullable|date_format:H:i',
                 'registros.*.hora_fin'     => 'nullable|date_format:H:i',
+                'registros.*.cruza_dia'    => 'nullable|boolean',
                 'registros.*.tipo'         => 'required|in:normal,libre,vacacion,dia_cadejo,incapacidad',
                 'registros.*.notas'        => 'nullable|string|max:200',
             ]);
@@ -735,6 +738,7 @@ class HorariosController extends RRHHBaseController
                     [
                         'hora_inicio' => $row['hora_inicio'] ?? null,
                         'hora_fin'    => $row['hora_fin']    ?? null,
+                        'cruza_dia'   => (bool) ($row['cruza_dia'] ?? false),
                         'tipo'        => $row['tipo'],
                         'parte'       => $row['parte'],
                         'notas'       => $row['notas'] ?? null,
