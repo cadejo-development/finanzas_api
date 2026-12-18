@@ -8,7 +8,7 @@
  */
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
 const sql = require('mssql');
-const { Client } = require('pg');
+const { Pool } = require('pg');
 
 const diasIdx = process.argv.findIndex(a => a === '--dias');
 const diasEq  = process.argv.find(a => a.startsWith('--dias='));
@@ -39,12 +39,16 @@ const cfgMssql = {
 };
 
 const cfgPg = {
-  host:     process.env.DB_HOST_COMPRAS ?? process.env.DB_HOST,
-  port:     5432,
-  database: 'gestion_operaciones_db',
-  user:     process.env.DB_USERNAME_COMPRAS ?? process.env.DB_USERNAME ?? 'cadejo_admin',
-  password: process.env.DB_PASSWORD_COMPRAS ?? process.env.DB_PASSWORD ?? process.env.PGPASSWORD,
-  ssl:      { rejectUnauthorized: false },
+  host:            process.env.DB_HOST_COMPRAS ?? process.env.DB_HOST,
+  port:            5432,
+  database:        'gestion_operaciones_db',
+  user:            process.env.DB_USERNAME_COMPRAS ?? process.env.DB_USERNAME ?? 'cadejo_admin',
+  password:        process.env.DB_PASSWORD_COMPRAS ?? process.env.DB_PASSWORD ?? process.env.PGPASSWORD,
+  ssl:             { rejectUnauthorized: false },
+  keepAlive:       true,
+  keepAliveInitialDelayMillis: 10000,
+  idleTimeoutMillis: 0,
+  connectionTimeoutMillis: 10000,
 };
 
 function fechaOffset(dias) {
@@ -53,7 +57,7 @@ function fechaOffset(dias) {
   return d.toISOString().slice(0, 10);
 }
 
-async function syncUno(pool, pg, sucBriloId, suc, fecha, cervezas, presentaciones) {
+async function syncUno(pool, pgPool, sucBriloId, suc, fecha, cervezas, presentaciones) {
   const result = await pool.request().query(`
     SELECT
       LTRIM(RTRIM(PRO.proNombre))                       AS producto_nombre,
@@ -77,60 +81,65 @@ async function syncUno(pool, pg, sucBriloId, suc, fecha, cervezas, presentacione
     return 0;
   }
 
-  const invRes = await pg.query(
-    `SELECT id, estado FROM merma_inventarios
-     WHERE fecha=$1 AND sucursal_id=$2
-       AND estado IN ('borrador','enviado','aprobado')
-     ORDER BY CASE estado WHEN 'borrador' THEN 0 WHEN 'enviado' THEN 1 ELSE 2 END
-     LIMIT 1`,
-    [fecha, suc.pg_id]
-  );
-  const invId = invRes.rows[0]?.id;
+  const pg = await pgPool.connect();
+  try {
+    const invRes = await pg.query(
+      `SELECT id, estado FROM merma_inventarios
+       WHERE fecha=$1 AND sucursal_id=$2
+         AND estado IN ('borrador','enviado','aprobado')
+       ORDER BY CASE estado WHEN 'borrador' THEN 0 WHEN 'enviado' THEN 1 ELSE 2 END
+       LIMIT 1`,
+      [fecha, suc.pg_id]
+    );
+    const invId = invRes.rows[0]?.id;
 
-  if (!invId) {
-    console.log(`    [${suc.nombre}] Sin inventario en pg para ${fecha} — ventas no vinculadas`);
-    return 0;
+    if (!invId) {
+      console.log(`    [${suc.nombre}] Sin inventario en pg para ${fecha} — ventas no vinculadas`);
+      return 0;
+    }
+
+    let insertados = 0, sinMapeo = 0;
+
+    for (const row of result.recordset) {
+      const nombreNorm = row.producto_nombre
+        .replace(/(\d)(onz|oz)/gi, '$1 $2')
+        .replace(/onz/gi, 'oz');
+
+      const cerveza = cervezas.find(c =>
+        nombreNorm.toLowerCase().includes(c.nombre.toLowerCase())
+      );
+      if (!cerveza) { sinMapeo++; continue; }
+
+      const matchOz = nombreNorm.match(/(\d+(?:\.\d+)?)\s*oz/i);
+      const matchLt = nombreNorm.match(/(\d+(?:\.\d+)?)\s*l(?:t|ts?)?/i);
+      let presLabel = null;
+      if (matchOz)      presLabel = `${matchOz[1]} Oz`;
+      else if (matchLt) presLabel = parseFloat(matchLt[1]) === 1 ? '1 Lt' : `${parseFloat(matchLt[1])} Lts`;
+
+      const pres    = presentaciones.find(p =>
+        p.presentacion.toLowerCase() === (presLabel ?? '').toLowerCase()
+      );
+      const ozTotal = pres ? parseFloat(pres.oz_efectivas) * row.cantidad : 0;
+
+      await pg.query(
+        `INSERT INTO merma_ventas_brilo
+           (inventario_id, cerveza_id, presentacion_id, presentacion_brilo, cerveza_brilo,
+            cantidad, oz_efectivas, fecha, suc_id_brilo, synced_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, NOW())
+         ON CONFLICT (fecha, suc_id_brilo, presentacion_brilo, cerveza_brilo) DO UPDATE
+           SET cantidad=$6, oz_efectivas=$7, inventario_id=$1, synced_at=NOW()`,
+        [invId, cerveza.id, pres?.id ?? null, presLabel ?? row.producto_nombre,
+         row.producto_nombre, row.cantidad, ozTotal, fecha, sucBriloId]
+      );
+      insertados++;
+    }
+
+    const sinMapeoMsg = sinMapeo > 0 ? `, ${sinMapeo} sin mapeo` : '';
+    console.log(`    [${suc.nombre}] inv=${invId} (${invRes.rows[0].estado}) → ${insertados} registros${sinMapeoMsg}`);
+    return insertados;
+  } finally {
+    pg.release();
   }
-
-  let insertados = 0, sinMapeo = 0;
-
-  for (const row of result.recordset) {
-    const nombreNorm = row.producto_nombre
-      .replace(/(\d)(onz|oz)/gi, '$1 $2')
-      .replace(/onz/gi, 'oz');
-
-    const cerveza = cervezas.find(c =>
-      nombreNorm.toLowerCase().includes(c.nombre.toLowerCase())
-    );
-    if (!cerveza) { sinMapeo++; continue; }
-
-    const matchOz = nombreNorm.match(/(\d+(?:\.\d+)?)\s*oz/i);
-    const matchLt = nombreNorm.match(/(\d+(?:\.\d+)?)\s*l(?:t|ts?)?/i);
-    let presLabel = null;
-    if (matchOz)      presLabel = `${matchOz[1]} Oz`;
-    else if (matchLt) presLabel = parseFloat(matchLt[1]) === 1 ? '1 Lt' : `${parseFloat(matchLt[1])} Lts`;
-
-    const pres    = presentaciones.find(p =>
-      p.presentacion.toLowerCase() === (presLabel ?? '').toLowerCase()
-    );
-    const ozTotal = pres ? parseFloat(pres.oz_efectivas) * row.cantidad : 0;
-
-    await pg.query(
-      `INSERT INTO merma_ventas_brilo
-         (inventario_id, cerveza_id, presentacion_id, presentacion_brilo, cerveza_brilo,
-          cantidad, oz_efectivas, fecha, suc_id_brilo, synced_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, NOW())
-       ON CONFLICT (fecha, suc_id_brilo, presentacion_brilo, cerveza_brilo) DO UPDATE
-         SET cantidad=$6, oz_efectivas=$7, inventario_id=$1, synced_at=NOW()`,
-      [invId, cerveza.id, pres?.id ?? null, presLabel ?? row.producto_nombre,
-       row.producto_nombre, row.cantidad, ozTotal, fecha, sucBriloId]
-    );
-    insertados++;
-  }
-
-  const sinMapeoMsg = sinMapeo > 0 ? `, ${sinMapeo} sin mapeo` : '';
-  console.log(`    [${suc.nombre}] inv=${invId} (${invRes.rows[0].estado}) → ${insertados} registros${sinMapeoMsg}`);
-  return insertados;
 }
 
 async function main() {
@@ -144,29 +153,37 @@ async function main() {
   const pool = await sql.connect(cfgMssql);
   console.log('Brilo SQL Server OK');
 
-  const pg = new Client(cfgPg);
-  await pg.connect();
+  const pgPool = new Pool(cfgPg);
+  pgPool.on('error', (err) => console.error('PG pool (idle):', err.message));
+  const pgTest = await pgPool.connect();
+  pgTest.release();
   console.log('PostgreSQL OK\n');
 
-  const cervezas      = (await pg.query("SELECT id, nombre FROM merma_cervezas WHERE estado='activo'")).rows;
-  const presentaciones = (await pg.query("SELECT id, presentacion, oz_efectivas FROM merma_presentaciones WHERE activa=true")).rows;
+  const pgRef = await pgPool.connect();
+  const cervezas      = (await pgRef.query("SELECT id, nombre FROM merma_cervezas WHERE estado='activo'")).rows;
+  const presentaciones = (await pgRef.query("SELECT id, presentacion, oz_efectivas FROM merma_presentaciones WHERE activa=true")).rows;
+  pgRef.release();
 
   let total = 0, errores = 0;
 
   for (const fecha of fechas) {
     console.log(`\n  Fecha: ${fecha}`);
-    for (const [briloId, suc] of Object.entries(SUCURSAL_MAP)) {
-      try {
-        total += await syncUno(pool, pg, briloId, suc, fecha, cervezas, presentaciones);
-      } catch (e) {
-        console.error(`    [${suc.nombre}] ✗ ${e.message}`);
-        errores++;
-      }
-    }
+    const results = await Promise.all(
+      Object.entries(SUCURSAL_MAP).map(async ([briloId, suc]) => {
+        try {
+          return await syncUno(pool, pgPool, briloId, suc, fecha, cervezas, presentaciones);
+        } catch (e) {
+          console.error(`    [${suc.nombre}] ✗ ${e.message}`);
+          errores++;
+          return 0;
+        }
+      })
+    );
+    total += results.reduce((a, b) => a + b, 0);
   }
 
   await pool.close();
-  await pg.end();
+  await pgPool.end();
 
   console.log(`\n=== Total insertados/actualizados: ${total}${errores ? `, errores: ${errores}` : ''} ===`);
 }
