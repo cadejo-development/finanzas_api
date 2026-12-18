@@ -113,16 +113,22 @@ class DepartamentosController extends Controller
                 'sucursal_id'      => 'nullable|integer|exists:pgsql.sucursales,id',
                 'jefe_empleado_id' => 'nullable|integer|exists:pgsql.empleados,id',
                 'crear_sucursal'   => 'sometimes|boolean',
+                'nombre_sucursal'  => 'nullable|string|max:255',
             ]);
             $crear = (bool) ($validated['crear_sucursal'] ?? false);
-            unset($validated['crear_sucursal']);
+            $nombreSucursal = trim((string) ($validated['nombre_sucursal'] ?? ''));
+            unset($validated['crear_sucursal'], $validated['nombre_sucursal']);
 
-            // Toda unidad nueva indica a qué sucursal pertenece; si la unidad ES una sucursal, se crea la sucursal con su mismo nombre
+            // Toda unidad nueva pertenece a una sucursal: la elegida, una nueva (si la unidad es sucursal) o la de su unidad padre
             if (empty($validated['sucursal_id'])) {
-                if (! $crear) {
-                    return response()->json(['success' => false, 'message' => 'Indica a qué sucursal pertenece la unidad, o marca que la unidad es una sucursal (se crea la sucursal con el mismo nombre).'], 422);
+                if ($crear) {
+                    $validated['sucursal_id'] = SucursalUnidadService::crearParaUnidad($nombreSucursal ?: $validated['nombre'], $validated['codigo'], $validated['parent_id'] ?? null, Auth::user()->email);
+                } elseif (! empty($validated['parent_id'])) {
+                    $validated['sucursal_id'] = DB::connection('pgsql')->table('departamentos')->where('id', $validated['parent_id'])->value('sucursal_id');
                 }
-                $validated['sucursal_id'] = SucursalUnidadService::crearParaUnidad($validated['nombre'], $validated['codigo'], $validated['parent_id'] ?? null, Auth::user()->email);
+                if (empty($validated['sucursal_id'])) {
+                    return response()->json(['success' => false, 'message' => 'Indica a qué sucursal pertenece la unidad, o marca que la unidad es una sucursal nueva.'], 422);
+                }
             }
 
             $id = DB::connection('pgsql')->table('departamentos')->insertGetId(array_merge($validated, [
@@ -151,9 +157,11 @@ class DepartamentosController extends Controller
                 'sucursal_id'      => 'nullable|integer|exists:pgsql.sucursales,id',
                 'jefe_empleado_id' => 'nullable|integer|exists:pgsql.empleados,id',
                 'crear_sucursal'   => 'sometimes|boolean',
+                'nombre_sucursal'  => 'nullable|string|max:255',
             ]);
             $crear = (bool) ($validated['crear_sucursal'] ?? false);
-            unset($validated['crear_sucursal']);
+            $nombreSucursal = trim((string) ($validated['nombre_sucursal'] ?? ''));
+            unset($validated['crear_sucursal'], $validated['nombre_sucursal']);
 
             $actual = DB::connection('pgsql')->table('departamentos')->where('id', $id)->first();
             abort_unless($actual, 404, 'Departamento no encontrado.');
@@ -162,7 +170,7 @@ class DepartamentosController extends Controller
 
             if (empty($sucursalFinal)) {
                 if ($crear) {
-                    $validated['sucursal_id'] = SucursalUnidadService::crearParaUnidad($nombre, $actual->codigo, $validated['parent_id'] ?? $actual->parent_id, Auth::user()->email);
+                    $validated['sucursal_id'] = SucursalUnidadService::crearParaUnidad($nombreSucursal ?: $nombre, $actual->codigo, $validated['parent_id'] ?? $actual->parent_id, Auth::user()->email);
                 } elseif (SucursalUnidadService::requiereSucursal($nombre)) {
                     return response()->json(['success' => false, 'message' => 'Un restaurante necesita su sucursal: elige una o marca «Crear sucursal nueva con este nombre». Sin sucursal no aparece en traslados, plazas, planilla ni propinas.'], 422);
                 }
