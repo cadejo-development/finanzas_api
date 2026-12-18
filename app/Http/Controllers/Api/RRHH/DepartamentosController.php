@@ -7,6 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use App\Services\RRHH\SucursalUnidadService;
 
 class DepartamentosController extends Controller
 {
@@ -111,7 +112,18 @@ class DepartamentosController extends Controller
                 'parent_id'        => 'nullable|integer|exists:pgsql.departamentos,id',
                 'sucursal_id'      => 'nullable|integer|exists:pgsql.sucursales,id',
                 'jefe_empleado_id' => 'nullable|integer|exists:pgsql.empleados,id',
+                'crear_sucursal'   => 'sometimes|boolean',
             ]);
+            $crear = (bool) ($validated['crear_sucursal'] ?? false);
+            unset($validated['crear_sucursal']);
+
+            if (empty($validated['sucursal_id'])) {
+                if ($crear) {
+                    $validated['sucursal_id'] = SucursalUnidadService::crearParaUnidad($validated['nombre'], $validated['codigo'], $validated['parent_id'] ?? null, Auth::user()->email);
+                } elseif (SucursalUnidadService::requiereSucursal($validated['nombre'])) {
+                    return response()->json(['success' => false, 'message' => 'Un restaurante necesita su sucursal: elige una o marca «Crear sucursal nueva con este nombre». Sin sucursal no aparece en traslados, plazas, planilla ni propinas.'], 422);
+                }
+            }
 
             $id = DB::connection('pgsql')->table('departamentos')->insertGetId(array_merge($validated, [
                 'activo'      => true,
@@ -138,13 +150,36 @@ class DepartamentosController extends Controller
                 'parent_id'        => 'nullable|integer|exists:pgsql.departamentos,id',
                 'sucursal_id'      => 'nullable|integer|exists:pgsql.sucursales,id',
                 'jefe_empleado_id' => 'nullable|integer|exists:pgsql.empleados,id',
+                'crear_sucursal'   => 'sometimes|boolean',
             ]);
+            $crear = (bool) ($validated['crear_sucursal'] ?? false);
+            unset($validated['crear_sucursal']);
+
+            $actual = DB::connection('pgsql')->table('departamentos')->where('id', $id)->first();
+            abort_unless($actual, 404, 'Departamento no encontrado.');
+            $nombre = $validated['nombre'] ?? $actual->nombre;
+            $sucursalFinal = array_key_exists('sucursal_id', $validated) ? $validated['sucursal_id'] : $actual->sucursal_id;
+
+            if (empty($sucursalFinal)) {
+                if ($crear) {
+                    $validated['sucursal_id'] = SucursalUnidadService::crearParaUnidad($nombre, $actual->codigo, $validated['parent_id'] ?? $actual->parent_id, Auth::user()->email);
+                } elseif (SucursalUnidadService::requiereSucursal($nombre)) {
+                    return response()->json(['success' => false, 'message' => 'Un restaurante necesita su sucursal: elige una o marca «Crear sucursal nueva con este nombre». Sin sucursal no aparece en traslados, plazas, planilla ni propinas.'], 422);
+                }
+            }
 
             DB::connection('pgsql')->table('departamentos')->where('id', $id)->update(
                 array_merge($validated, ['aud_usuario' => Auth::user()->email, 'updated_at' => now()])
             );
 
-            return response()->json(['success' => true, 'message' => 'Departamento actualizado.']);
+            // Si la unidad cambió de sucursal, su gente pasa a esa sucursal
+            $msg = 'Departamento actualizado.';
+            if (! empty($validated['sucursal_id']) && (int) $validated['sucursal_id'] !== (int) $actual->sucursal_id) {
+                $movidos = SucursalUnidadService::sincronizarColaboradores($id);
+                if ($movidos) $msg .= ' ' . count($movidos) . ' colaborador(es) pasaron a la sucursal de la unidad.';
+            }
+
+            return response()->json(['success' => true, 'message' => $msg]);
         });
     }
 
@@ -281,7 +316,11 @@ class DepartamentosController extends Controller
                 'updated_at'      => now(),
             ]);
 
-            return response()->json(['success' => true, 'message' => 'Empleado asignado al departamento.']);
+            // La sucursal del colaborador sigue a la de la unidad (traslados, planilla y propinas usan la sucursal)
+            $movido = SucursalUnidadService::sincronizarColaboradores($id, $empId);
+            $suc = $movido ? DB::connection('pgsql')->table('departamentos as d')->join('sucursales as s', 's.id', '=', 'd.sucursal_id')->where('d.id', $id)->value('s.nombre') : null;
+
+            return response()->json(['success' => true, 'message' => 'Empleado asignado al departamento.' . ($suc ? " Su sucursal ahora es {$suc}." : '')]);
         });
     }
 
