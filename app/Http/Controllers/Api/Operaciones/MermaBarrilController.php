@@ -715,6 +715,7 @@ class MermaBarrilController extends Controller
         $desde      = $request->query('desde', today()->subDays(29)->toDateString());
         $hasta      = $request->query('hasta', today()->toDateString());
         $sucursalId = $request->query('sucursal_id');
+        $cervezaId  = $request->query('cerveza_id') ? (int)$request->query('cerveza_id') : null;
 
         $invs = DB::connection('compras')
             ->table('merma_inventarios')
@@ -742,9 +743,25 @@ class MermaBarrilController extends Controller
         $fisicos = DB::connection('compras')->table('merma_inv_items')
             ->selectRaw('inventario_id, SUM(inicial_oz) AS oz')
             ->whereIn('inventario_id', $ids)
+            ->when($cervezaId, fn($q) => $q->where('cerveza_id', $cervezaId))
             ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
 
-        $finales = $this->calcularFinalesOz($ids, $cfg);
+        // Para filtro por cerveza: aproximar el final de forma proporcional al stock de esa cerveza
+        $finalesGlobal = $this->calcularFinalesOz($ids, $cfg);
+        if ($cervezaId) {
+            $fisicosGlobal = DB::connection('compras')->table('merma_inv_items')
+                ->selectRaw('inventario_id, SUM(inicial_oz) AS oz')
+                ->whereIn('inventario_id', $ids)
+                ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
+            $finales = $finalesGlobal->mapWithKeys(function ($finalOz, $invId) use ($fisicos, $fisicosGlobal) {
+                $totalGlobal = (float)($fisicosGlobal[$invId] ?? 0);
+                $cervezaOz   = (float)($fisicos[$invId] ?? 0);
+                $ratio = $totalGlobal > 0 ? $cervezaOz / $totalGlobal : 0;
+                return [$invId => round((float)$finalOz * $ratio, 1)];
+            });
+        } else {
+            $finales = $finalesGlobal;
+        }
 
         // Entradas convertidas a oz usando la config
         $entradasRaw = DB::connection('compras')->table('merma_entradas')
@@ -763,19 +780,21 @@ class MermaBarrilController extends Controller
         $ventas = DB::connection('compras')->table('merma_ventas_brilo')
             ->selectRaw('inventario_id, SUM(oz_efectivas) AS oz')
             ->whereIn('inventario_id', $ids)
+            ->when($cervezaId, fn($q) => $q->where('cerveza_id', $cervezaId))
             ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
 
-        $cocina = DB::connection('compras')->table('merma_cocina')
+        // Con filtro de cerveza, cocina/otros/mfisica no tienen desglose por cerveza → se omiten
+        $cocina = $cervezaId ? collect() : DB::connection('compras')->table('merma_cocina')
             ->selectRaw('inventario_id, SUM(oz_calculado) AS oz')
             ->whereIn('inventario_id', $ids)
             ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
 
-        $otros = DB::connection('compras')->table('merma_otros_usos')
+        $otros = $cervezaId ? collect() : DB::connection('compras')->table('merma_otros_usos')
             ->selectRaw('inventario_id, SUM(oz_calculado) AS oz')
             ->whereIn('inventario_id', $ids)
             ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
 
-        $mfisica = DB::connection('compras')->table('merma_fisica')
+        $mfisica = $cervezaId ? collect() : DB::connection('compras')->table('merma_fisica')
             ->selectRaw('inventario_id, oz_calculado AS oz')
             ->whereIn('inventario_id', $ids)
             ->pluck('oz', 'inventario_id');
@@ -1026,6 +1045,7 @@ class MermaBarrilController extends Controller
                 'dow'          => $dow,
                 'nombre'       => $diasNombres[$dow] ?? "Día $dow",
                 'registros'    => $g->count(),
+                'fechas'       => $g->pluck('fecha')->sort()->values(),
                 'pct_promedio' => (float)$g->sum('consumo_oz') > 0
                     ? round((float)$g->sum('neta_oz') / (float)$g->sum('consumo_oz') * 100, 2) : 0,
                 'consumo_oz'   => round((float)$g->sum('consumo_oz'), 1),
