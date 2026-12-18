@@ -18,6 +18,11 @@ use Illuminate\Support\Facades\DB;
  */
 class SupervisorChainService
 {
+    /** Empleado sobre el que trata la acción: nunca se le notifica a sí mismo. */
+    private int $empleadoObjetivo = 0;
+    /** Solo avisos informativos: si el jefe no tiene correo, sube al siguiente nivel. */
+    private bool $subirSiSinCorreo = false;
+
     /**
      * Find the supervisor to notify for a given action.
      *
@@ -25,7 +30,7 @@ class SupervisorChainService
      * @param  int  $actorEmpleadoId  The employee performing the action
      * @return object|null            stdClass with { id, nombres, apellidos, email }
      */
-    public function resolverSupervisorANotificar(int $empleadoId, int $actorEmpleadoId): ?object
+    public function resolverSupervisorANotificar(int $empleadoId, int $actorEmpleadoId, bool $subirSiSinCorreo = false): ?object
     {
         // Intento 1: empleado regular — tiene departamento_id en su fila
         $dept = DB::connection('pgsql')
@@ -52,6 +57,8 @@ class SupervisorChainService
             return null;
         }
 
+        $this->empleadoObjetivo = $empleadoId;
+        $this->subirSiSinCorreo = $subirSiSinCorreo;
         return $this->subirCadena($dept, $actorEmpleadoId, 0);
     }
 
@@ -73,7 +80,8 @@ class SupervisorChainService
         }
 
         // The jefe IS the actor → go higher (actor is already aware)
-        if ($jefeId === $actorEmpleadoId) {
+        // (o es el propio empleado: p. ej. RRHH registra algo de un jefe → va a su superior)
+        if ($jefeId === $actorEmpleadoId || $jefeId === $this->empleadoObjetivo) {
             return $this->escalarPadre($dept, $actorEmpleadoId, $depth);
         }
 
@@ -87,6 +95,11 @@ class SupervisorChainService
             ->select('e.id', 'e.nombres', 'e.apellidos', 'u.email')
             ->first();
 
+        // Jefe sin usuario/correo en el portal: el aviso informativo sube al siguiente nivel en vez de perderse
+        // (las solicitudes de aprobación no suben: las aprueba el jefe inmediato)
+        if (! $supervisor && $this->subirSiSinCorreo) {
+            return $this->escalarPadre($dept, $actorEmpleadoId, $depth);
+        }
         return $supervisor;
     }
 

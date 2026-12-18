@@ -130,8 +130,9 @@ class IncapacidadesController extends RRHHBaseController
                     : null,
             ]);
 
-            // Notificar al supervisor cuando el empleado reporta su propia incapacidad
-            if ($this->debeNotificar($validated['empleado_id'])) {
+            // Toda incapacidad se notifica al jefe inmediato del colaborador, la registre quien la registre
+            // (si la registra ese mismo jefe, o el colaborador es jefe, va a su superior). Incluye a Juan y David.
+            {
                 $this->notificarAccion($validated['empleado_id'], 'Incapacidad', $detallesNotif, 'incapacidades');
             }
 

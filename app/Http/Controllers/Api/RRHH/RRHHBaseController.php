@@ -749,11 +749,13 @@ abstract class RRHHBaseController extends Controller
                 ->where('user_id', Auth::id())
                 ->value('id');
 
-            if (! $actorEmpleadoId) return;
+            // Quien registra puede no tener expediente (p. ej. un usuario de RRHH): igual se notifica
+            $actorEmpleadoId = (int) ($actorEmpleadoId ?? 0);
 
             $supervisor = (new SupervisorChainService)->resolverSupervisorANotificar(
                 (int) $empleadoId,
                 (int) $actorEmpleadoId,
+                ! $solicitud,
             );
 
             if (! $supervisor || ! $supervisor->email) return;
