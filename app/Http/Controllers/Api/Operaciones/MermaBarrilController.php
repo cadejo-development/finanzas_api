@@ -746,27 +746,54 @@ class MermaBarrilController extends Controller
             ->when($cervezaId, fn($q) => $q->where('cerveza_id', $cervezaId))
             ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
 
-        // Para filtro por cerveza: aproximar el final de forma proporcional al stock de esa cerveza
+        // Finales por inventario: exactos por cerveza si hay filtro, globales si no
         $finalesGlobal = $this->calcularFinalesOz($ids, $cfg);
         if ($cervezaId) {
-            $fisicosGlobal = DB::connection('compras')->table('merma_inv_items')
-                ->selectRaw('inventario_id, SUM(inicial_oz) AS oz')
+            $taraP = (float)($cfg->tara_pequeno_lb ?? 14);
+            $taraG = (float)($cfg->tara_grande_lb  ?? 28);
+            $dens  = (float)($cfg->densidad_kg_l   ?? 1.0100);
+            $LB2KG = 0.453592;
+            $L2OZ  = 33.814;
+
+            $itemsCerv = DB::connection('compras')
+                ->table('merma_inv_items')
                 ->whereIn('inventario_id', $ids)
-                ->groupBy('inventario_id')->pluck('oz', 'inventario_id');
-            $finales = $finalesGlobal->mapWithKeys(function ($finalOz, $invId) use ($fisicos, $fisicosGlobal) {
-                $totalGlobal = (float)($fisicosGlobal[$invId] ?? 0);
-                $cervezaOz   = (float)($fisicos[$invId] ?? 0);
-                $ratio = $totalGlobal > 0 ? $cervezaOz / $totalGlobal : 0;
-                return [$invId => round((float)$finalOz * $ratio, 1)];
-            });
+                ->where('cerveza_id', $cervezaId)
+                ->select('id as item_id', 'inventario_id', 'final_cerrados_p', 'final_cerrados_g')
+                ->get();
+
+            $barrilCerv = DB::connection('compras')
+                ->table('merma_barriles_conectados')
+                ->whereIn('item_id', $itemsCerv->pluck('item_id'))
+                ->select('item_id', 'tamanio', 'peso_lb')
+                ->get()->groupBy('item_id');
+
+            $finales = $itemsCerv->groupBy('inventario_id')->mapWithKeys(
+                function ($items, $invId) use ($barrilCerv, $ozP, $ozG, $taraP, $taraG, $dens, $LB2KG, $L2OZ) {
+                    $finalOz = 0.0;
+                    foreach ($items as $item) {
+                        $kegOz = collect($barrilCerv[$item->item_id] ?? [])
+                            ->sum(function ($bc) use ($taraP, $taraG, $dens, $LB2KG, $L2OZ) {
+                                $tara = $bc->tamanio === 'p' ? $taraP : $taraG;
+                                $neto = max(0, (float)$bc->peso_lb - $tara);
+                                return $neto * $LB2KG / $dens * $L2OZ;
+                            });
+                        $finalOz += $kegOz
+                            + (float)($item->final_cerrados_p ?? 0) * $ozP
+                            + (float)($item->final_cerrados_g ?? 0) * $ozG;
+                    }
+                    return [$invId => round($finalOz, 1)];
+                }
+            );
         } else {
             $finales = $finalesGlobal;
         }
 
-        // Entradas convertidas a oz usando la config
+        // Entradas convertidas a oz usando la config (filtradas por cerveza si aplica)
         $entradasRaw = DB::connection('compras')->table('merma_entradas')
             ->selectRaw("inventario_id, tamanio, SUM(cantidad) AS cnt")
             ->whereIn('inventario_id', $ids)
+            ->when($cervezaId, fn($q) => $q->where('cerveza_id', $cervezaId))
             ->groupBy('inventario_id', 'tamanio')->get();
         $entradas = collect();
         foreach ($entradasRaw->groupBy('inventario_id') as $invId => $rows) {
