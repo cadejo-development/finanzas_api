@@ -74,6 +74,21 @@ class AusenciasController extends RRHHBaseController
                 ], 403);
             }
 
+            // Plazo: la ausencia se registra hasta 27 horas desde el inicio del día de la falta
+            // (hasta las 03:00 del día siguiente, igual que el cierre de horarios). RRHH puede registrar fuera de plazo.
+            $tz     = 'America/El_Salvador';
+            $ahora  = now($tz);
+            $diaAus = \Carbon\Carbon::parse($validated['fecha'], $tz)->startOfDay();
+            if ($diaAus->gt($ahora)) {
+                return response()->json(['success' => false, 'message' => 'No se puede registrar una ausencia de un día que aún no ocurre.'], 422);
+            }
+            if ($ahora->gt($diaAus->copy()->addHours(27)) && !$this->esAdminRrhh()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'El plazo para registrar esta ausencia venció: se registra hasta las 03:00 del día siguiente a la falta (27 horas). Solicítalo a RRHH.',
+                ], 422);
+            }
+
             // Verificar duplicado
             $existe = AusenciaInjustificada::where('empleado_id', $validated['empleado_id'])
                 ->where('fecha', $validated['fecha'])
