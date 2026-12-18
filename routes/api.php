@@ -1281,3 +1281,9 @@ Route::get('_test/email-justificaciones', function () {
         ));
     return response()->json(['ok' => true]);
 });
+
+// ─── Informática: consulta de correos enviados (solo lectura, solo GEN_INF) ───
+Route::prefix('it')->middleware('auth:sanctum')->group(function () {
+    Route::get('correos',           [\App\Http\Controllers\Api\IT\EmailLogsController::class, 'index']);
+    Route::get('correos/catalogos', [\App\Http\Controllers\Api\IT\EmailLogsController::class, 'catalogos']);
+});
