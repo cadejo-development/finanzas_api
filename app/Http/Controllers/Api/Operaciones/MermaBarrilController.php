@@ -849,7 +849,9 @@ class MermaBarrilController extends Controller
             ->groupBy('cerveza_id')->get()->keyBy('cerveza_id');
 
         $cervezas          = DB::connection('compras')->table('merma_cervezas')
-            ->select('id', 'nombre', 'color_hex', 'estilo')->orderBy('orden')->get();
+            ->select('id', 'nombre', 'color_hex', 'estilo')
+            ->where('estado', '!=', 'inactivo')
+            ->orderBy('orden')->get();
         $sucursalesNombres = \App\Models\Sucursal::select('id', 'nombre')->pluck('nombre', 'id');
 
         // ── Rows por inventario ──────────────────────────────────────────
