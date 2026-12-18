@@ -988,6 +988,10 @@ Route::prefix('rrhh/propinas')->middleware(['auth:sanctum', 'role:rrhh_admin,con
     Route::post('mantenimiento/adicionales',               [PropinasMantenimientoController::class, 'storeAdicional']);
     Route::put('mantenimiento/adicionales/{id}',           [PropinasMantenimientoController::class, 'updateAdicional']);
     Route::delete('mantenimiento/adicionales/{id}',        [PropinasMantenimientoController::class, 'destroyAdicional']);
+    Route::get('mantenimiento/fijas',                      [PropinasMantenimientoController::class, 'getFijas']);
+    Route::post('mantenimiento/fijas',                     [PropinasMantenimientoController::class, 'storeFija']);
+    Route::put('mantenimiento/fijas/{id}',                 [PropinasMantenimientoController::class, 'updateFija']);
+    Route::delete('mantenimiento/fijas/{id}',              [PropinasMantenimientoController::class, 'destroyFija']);
     Route::get('mantenimiento/flujos',                     [PropinasMantenimientoController::class, 'getFlujos']);
     Route::post('mantenimiento/flujos',                    [PropinasMantenimientoController::class, 'storeFlujo']);
     Route::delete('mantenimiento/flujos/{id}',             [PropinasMantenimientoController::class, 'destroyFlujo']);

@@ -42,6 +42,14 @@ class PropinaCalculatorService
 
         $puntoCargo = PropinaPuntosCargo::where('cargo_id', $cargoId)->first();
         if ($puntoCargo && $puntoCargo->aplica_propina) {
+            // Temporal en plaza TEMP- (excedente de la plantilla): 50% de los puntos del cargo.
+            // Si el temporal cubre una plaza fija, lleva los puntos completos de esa plaza.
+            $plazaCod = DB::connection('pgsql')->table('empleados as e')
+                ->join('plazas as p', 'p.id', '=', 'e.plaza_id')
+                ->where('e.id', $empleadoId)->value('p.codigo');
+            if ($plazaCod && str_starts_with(strtoupper((string) $plazaCod), 'TEMP-')) {
+                return ['puntos' => round((float) $puntoCargo->puntos_propina * 0.5, 2), 'fuente' => 'temporal'];
+            }
             return ['puntos' => (float) $puntoCargo->puntos_propina, 'fuente' => 'cargo'];
         }
 
@@ -220,6 +228,24 @@ class PropinaCalculatorService
     }
 
     /**
+     * Propina fija mensual vigente: primero la de la persona, si no la de su plaza. Null si no tiene.
+     */
+    public function resolverFija(int $empleadoId, Carbon $fecha): ?float
+    {
+        $f = $fecha->toDateString();
+        $vig = fn ($q) => $q->where('activo', true)->where('fecha_desde', '<=', $f)
+            ->where(fn ($w) => $w->whereNull('fecha_hasta')->orWhere('fecha_hasta', '>=', $f));
+        $porPersona = \App\Models\RRHH\PropinaFija::where('empleado_id', $empleadoId)->where($vig)
+            ->orderByDesc('fecha_desde')->value('monto_mensual');
+        if ($porPersona !== null) return (float) $porPersona;
+        $plazaId = DB::connection('pgsql')->table('empleados')->where('id', $empleadoId)->value('plaza_id');
+        if (!$plazaId) return null;
+        $porPlaza = \App\Models\RRHH\PropinaFija::where('plaza_id', $plazaId)->whereNull('empleado_id')->where($vig)
+            ->orderByDesc('fecha_desde')->value('monto_mensual');
+        return $porPlaza !== null ? (float) $porPlaza : null;
+    }
+
+    /**
      * Obtiene el sobrante pendiente acumulado de la sucursal (de períodos anteriores).
      */
     public function getSobrantePendiente(int $sucursalId): float
@@ -286,6 +312,15 @@ class PropinaCalculatorService
         $empDatos = [];
 
         foreach ($empleados as $emp) {
+            // Propina fija (persona > plaza): no lleva puntos, se paga primero de la bolsa
+            $fija = $this->resolverFija((int) $emp->empleado_id, $desde);
+            if ($fija !== null) {
+                $diasMax = $this->diasMaxDisponibles($emp->empleado_id, $desde, $hasta);
+                if ($diasMax <= 0) continue;
+                $empDatos[] = ['empleado_id' => $emp->empleado_id, 'cargo_id' => $emp->cargo_id, 'puntos' => 0.0,
+                    'fuente' => 'fija', 'dias_max' => $diasMax, 'fija_mensual' => $fija];
+                continue;
+            }
             $puntoRes = $this->resolverPuntos($emp->empleado_id, $emp->cargo_id, $desde);
             if ($puntoRes === null) continue; // Cargo/empleado no aplica propina
 
@@ -299,26 +334,77 @@ class PropinaCalculatorService
                 'puntos'      => $puntoRes['puntos'],
                 'fuente'      => $puntoRes['fuente'],
                 'dias_max'    => $diasMax,
+                'fija_mensual'=> null,
             ];
         }
 
-        // Calcular propina tabla y valor punto
-        // La venta se carga como TOTAL VENTA del reporte (con IVA): la propina se calcula sobre la venta sin IVA
+        // ── Modo híbrido ─────────────────────────────────────────────────────
+        // La venta se carga como TOTAL VENTA del reporte (con IVA): la propina se calcula sobre la venta sin IVA,
+        // bajada al escalón (p. ej. de $1,000). Lo que queda arriba del escalón va al fondo de la sucursal.
         $ventaSinIva   = round((float) $periodo->venta_quincena / 1.13, 2);
+        $escalon       = $config ? (float) ($config->escalon_venta ?? 0) : 0.0;
+        $ventaEscalon  = $escalon > 0 ? floor($ventaSinIva / $escalon) * $escalon : $ventaSinIva;
+        $bolsaCompleta = round($ventaSinIva * $pctPropina * $pctDist, 2);
         // Sucursal con propina fija (Aeropuerto 1, Malcriadas): monto MENSUAL POR PERSONA, sin depender de la venta
         // ni de los puntos. Cada quincena le toca la mitad, proporcional a sus días laborados.
         $fijoMensual   = $config ? (float) ($config->monto_fijo_mensual ?? 0) : 0.0;
         $fijoQuincena  = round($fijoMensual / 2, 2);
-        $propinaTabla  = $fijoMensual > 0
-            ? round($fijoQuincena * count($empDatos), 2)
-            : round($ventaSinIva * $pctPropina * $pctDist, 2);
-        $valorPunto    = ($fijoMensual <= 0 && $puntosTotal > 0) ? round($propinaTabla / $puntosTotal, 4) : 0.0;
 
-        // Sobrante pendiente de períodos anteriores
+        // Días laborados de cada persona, puntos efectivos (proporcionales a días) y fijas
+        $puntosEfectivos = 0.0;
+        $totalFijas      = 0.0;
+        foreach ($empDatos as $i => $emp) {
+            $aus      = $this->calcDiasNoLaborados($emp['empleado_id'], $desde, $hasta);
+            $diasNoLab = min($aus['dias_no_laborados'], $emp['dias_max']);
+            $diasLab   = max(0, $emp['dias_max'] - $diasNoLab);
+            $fraccion  = $diasQ > 0 ? min($diasLab, $diasQ) / $diasQ : 0.0;
+            $empDatos[$i] += ['aus' => $aus, 'dias_no_lab' => $diasNoLab, 'dias_lab' => $diasLab, 'fraccion' => $fraccion];
+            if ($emp['fija_mensual'] !== null) {
+                $empDatos[$i]['fija_q'] = round(((float) $emp['fija_mensual'] / 2) * $fraccion, 2);
+                $totalFijas += $empDatos[$i]['fija_q'];
+            } else {
+                $puntosEfectivos += $emp['puntos'] * $fraccion;
+            }
+        }
+
+        $puntosTabla = ($config && $config->puntos_tabla !== null) ? (float) $config->puntos_tabla : null;
+        if ($fijoMensual > 0) {
+            $propinaTabla = round($fijoQuincena * count($empDatos), 2);
+            $valorPunto   = 0.0;
+            $divisor      = 0.0;
+        } else {
+            $propinaTabla = round($ventaEscalon * $pctPropina * $pctDist, 2);
+            // Las fijas se pagan primero; el resto se reparte por puntos.
+            $bolsaPuntos  = max(0.0, $propinaTabla - $totalFijas);
+            // Divisor = el mayor entre la tabla y los puntos efectivos: con vacantes no se infla el punto
+            // (lo no repartido va al fondo); con temporales de más, la bolsa alcanza para todos.
+            $divisor      = max($puntosTabla ?? 0.0, $puntosEfectivos);
+            $valorPunto   = $divisor > 0 ? round($bolsaPuntos / $divisor, 4) : 0.0;
+        }
+
+        // Piso: si el punto cae bajo el % del promedio de las últimas quincenas, el fondo lo completa
         $sobrantePendiente = $this->getSobrantePendiente($periodo->sucursal_id);
+        $valorPiso = 0.0;
+        $complemento = 0.0;
+        if ($fijoMensual <= 0 && $valorPunto > 0 && $puntosEfectivos > 0) {
+            $n = $config ? (int) ($config->quincenas_piso ?? 6) : 6;
+            $prom = (float) PropinaPeriodo::where('sucursal_id', $periodo->sucursal_id)
+                ->where('fecha_inicio', '<', $periodo->fecha_inicio)
+                ->whereIn('estado', ['aprobado', 'integrado'])
+                ->where('valor_punto_propina', '>', 0)
+                ->orderByDesc('fecha_inicio')->limit(max(1, $n))
+                ->pluck('valor_punto_propina')->avg();
+            $valorPiso = round($prom * ($config ? (float) ($config->pct_piso ?? 0.8) : 0.8), 4);
+            if ($valorPiso > $valorPunto && $sobrantePendiente > 0) {
+                $complemento = round(min(($valorPiso - $valorPunto) * $puntosEfectivos, $sobrantePendiente), 2);
+            }
+        }
+        $complementoPorPunto = $puntosEfectivos > 0 ? $complemento / $puntosEfectivos : 0.0;
 
         // Calcular y upsert detalles por empleado
-        $totalRepartido = 0.0;
+        $totalRepartido  = 0.0;
+        $pagadoDeBolsa   = 0.0;
+        $complementoReal = 0.0;
 
         // Propina adicional cargada por persona para esta quincena (tiene prioridad sobre la de cargo/sucursal)
         $adicionalPersona = DB::connection('rrhh')->table('propina_adicional_empleado')
@@ -326,20 +412,25 @@ class PropinaCalculatorService
             ->pluck('monto', 'empleado_id');
 
         foreach ($empDatos as $emp) {
-            $ausencias = $this->calcDiasNoLaborados($emp['empleado_id'], $desde, $hasta);
-            $diasNoLab = min($ausencias['dias_no_laborados'], $emp['dias_max']);
-            $diasLab   = max(0, $emp['dias_max'] - $diasNoLab);
-
-            $propinaDiaria  = $diasQ > 0
-                ? ($fijoMensual > 0 ? round($fijoQuincena / $diasQ, 4) : round($valorPunto * $emp['puntos'] / $diasQ, 4))
-                : 0.0;
-            $propinaQ       = ($fijoMensual > 0 && $diasQ > 0)
-                ? round($fijoQuincena * min($diasLab, $diasQ) / $diasQ, 2)
-                : round($propinaDiaria * $diasLab, 2);
+            $diasLab = $emp['dias_lab'];
+            $sobranteAplic = 0.0;
+            if ($emp['fija_mensual'] !== null) {
+                $propinaDiaria = $diasQ > 0 ? round(((float) $emp['fija_mensual'] / 2) / $diasQ, 4) : 0.0;
+                $propinaQ      = $emp['fija_q'];
+            } elseif ($fijoMensual > 0) {
+                $propinaDiaria = $diasQ > 0 ? round($fijoQuincena / $diasQ, 4) : 0.0;
+                $propinaQ      = $diasQ > 0 ? round($fijoQuincena * $emp['fraccion'], 2) : 0.0;
+            } else {
+                $propinaDiaria = $diasQ > 0 ? round($valorPunto * $emp['puntos'] / $diasQ, 4) : 0.0;
+                $propinaQ      = round($valorPunto * $emp['puntos'] * $emp['fraccion'], 2);
+                $sobranteAplic = round($complementoPorPunto * $emp['puntos'] * $emp['fraccion'], 2);
+            }
+            $pagadoDeBolsa   += $propinaQ;
+            $complementoReal += $sobranteAplic;
             $adicional      = isset($adicionalPersona[$emp['empleado_id']])
                 ? (float) $adicionalPersona[$emp['empleado_id']]
                 : $this->resolverAdicional($emp['cargo_id'], $periodo->sucursal_id);
-            $total          = round($propinaQ + $adicional, 2);
+            $total          = round($propinaQ + $sobranteAplic + $adicional, 2);
 
             $totalRepartido += $total;
 
@@ -349,12 +440,12 @@ class PropinaCalculatorService
                     'puntos_propina'    => $emp['puntos'],
                     'fuente_puntos'     => $emp['fuente'],
                     'dias_quincena'     => $diasQ,
-                    'dias_no_laborados' => $diasNoLab,
+                    'dias_no_laborados' => $emp['dias_no_lab'],
                     'dias_laborados'    => $diasLab,
-                    'detalle_ausencias' => $ausencias['detalle'],
+                    'detalle_ausencias' => $emp['aus']['detalle'],
                     'propina_diaria'    => $propinaDiaria,
                     'propina_quincena'  => $propinaQ,
-                    'sobrante_aplicado' => 0,
+                    'sobrante_aplicado' => $sobranteAplic,
                     'propina_adicional' => $adicional,
                     'total_propina'     => $total,
                     'incluido'          => true,
@@ -363,21 +454,29 @@ class PropinaCalculatorService
         }
 
         // Totales del período
-        $recolectada    = (float) $periodo->propina_total_recolectada;
-        $retencion      = round($recolectada - $totalRepartido, 2);
-        $excedente      = round($totalRepartido - $propinaTabla, 2);
-        $sobrGen        = max(0.0, round($recolectada - $propinaTabla - $retencion, 2));
+        $recolectada = (float) $periodo->propina_total_recolectada;
+        $retencion   = round($recolectada - $totalRepartido, 2);
+        $excedente   = round($totalRepartido - $propinaTabla, 2);
+        // Al fondo: la bolsa completa (sin escalón) menos lo pagado de ella (puntos + fijas).
+        // Incluye lo de arriba del escalón, vacantes (tabla > puntos efectivos) y días no laborados.
+        $sobrGen     = $fijoMensual > 0 ? 0.0 : max(0.0, round($bolsaCompleta - $pagadoDeBolsa, 2));
 
         $periodo->update([
             'propina_tabla'           => $propinaTabla,
-            'puntos_totales'          => round($puntosTotal, 2),
+            'puntos_totales'          => round($fijoMensual > 0 ? $puntosTotal : $divisor, 2),
             'valor_punto_propina'     => $valorPunto,
             'propina_repartida'       => round($totalRepartido, 2),
             'retencion_monto'         => max(0, $retencion),
             'retencion_pct'           => $recolectada > 0 ? round(max(0, $retencion) / $recolectada, 4) : 0,
             'excedente_vs_tabla'      => $excedente,
             'sobrante_generado'       => $sobrGen,
-            'sobrante_aplicado_monto' => 0,
+            'sobrante_aplicado_monto' => round($complementoReal, 2),
+            'venta_sin_iva'           => $ventaSinIva,
+            'venta_escalon'           => $ventaEscalon,
+            'puntos_tabla'            => $puntosTabla,
+            'puntos_efectivos'        => round($puntosEfectivos, 4),
+            'valor_punto_piso'        => $valorPiso,
+            'total_fijas'             => round($totalFijas, 2),
             'estado'                  => 'calculado',
         ]);
 
@@ -385,21 +484,41 @@ class PropinaCalculatorService
     }
 
     /**
-     * Aprueba el período y registra el sobrante generado (queda para la empresa).
+     * Aprueba el período: el sobrante generado entra al fondo de la sucursal y lo usado
+     * para completar el piso se descuenta del fondo (del sobrante más antiguo al más nuevo).
      */
     public function aprobarPeriodo(PropinaPeriodo $periodo, int $userId): PropinaPeriodo
     {
         DB::connection('rrhh')->transaction(function () use ($periodo, $userId) {
-            // Registrar sobrante si hay
+            // Descontar del fondo lo aplicado al piso
+            $porUsar = round((float) $periodo->sobrante_aplicado_monto, 2);
+            if ($porUsar > 0) {
+                $fondo = PropinaSobrante::where('sucursal_id', $periodo->sucursal_id)
+                    ->whereIn('estado', ['pendiente', 'parcial'])->where('monto_pendiente', '>', 0)
+                    ->orderBy('id')->lockForUpdate()->get();
+                foreach ($fondo as $s) {
+                    if ($porUsar <= 0) break;
+                    $usar = min($porUsar, (float) $s->monto_pendiente);
+                    $pend = round((float) $s->monto_pendiente - $usar, 2);
+                    $s->update([
+                        'monto_distribuido'       => round((float) $s->monto_distribuido + $usar, 2),
+                        'monto_pendiente'         => $pend,
+                        'estado'                  => $pend > 0 ? 'parcial' : 'distribuido',
+                        'periodo_distribucion_id' => $periodo->id,
+                    ]);
+                    $porUsar = round($porUsar - $usar, 2);
+                }
+            }
+
+            // El sobrante generado entra al fondo de la sucursal
             if ($periodo->sobrante_generado > 0) {
                 PropinaSobrante::create([
                     'sucursal_id'       => $periodo->sucursal_id,
                     'periodo_origen_id' => $periodo->id,
                     'monto_original'    => $periodo->sobrante_generado,
                     'monto_distribuido' => 0,
-                    // El sobrante queda para la empresa: no se reparte en períodos siguientes
-                    'monto_pendiente'   => 0,
-                    'estado'            => 'empresa',
+                    'monto_pendiente'   => $periodo->sobrante_generado,
+                    'estado'            => 'pendiente',
                 ]);
             }
 

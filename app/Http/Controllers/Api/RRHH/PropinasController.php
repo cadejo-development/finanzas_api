@@ -643,7 +643,15 @@ class PropinasController extends RRHHBaseController
         $retencion      = max(0.0, round($recolectada - $totalRepartido, 2));
         $excedente      = round($totalRepartido - $propinaTabla, 2);
 
-        $periodo->update([
+        $extra = ['sobrante_aplicado_monto' => round($detalles->sum(fn($d) => (float) $d->sobrante_aplicado), 2)];
+        // Modo híbrido: lo que no se paga de la bolsa (incluye ajustes manuales de días) va al fondo
+        $cfg = \App\Models\RRHH\PropinaConfigSucursal::where('sucursal_id', $periodo->sucursal_id)->first();
+        if ($periodo->venta_sin_iva !== null && !($cfg && (float) ($cfg->monto_fijo_mensual ?? 0) > 0)) {
+            $bolsa = (float) $periodo->venta_sin_iva * ($cfg ? (float) $cfg->pct_propina_sobre_venta : 0.10) * ($cfg ? (float) $cfg->pct_distribucion_empleados : 0.65);
+            $extra['sobrante_generado'] = max(0.0, round($bolsa - $detalles->sum(fn($d) => (float) $d->propina_quincena), 2));
+        }
+
+        $periodo->update($extra + [
             'propina_repartida' => round($totalRepartido, 2),
             'retencion_monto'   => $retencion,
             'retencion_pct'     => $recolectada > 0 ? round($retencion / $recolectada, 4) : 0,

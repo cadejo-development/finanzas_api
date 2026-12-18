@@ -17,6 +17,7 @@ class PropinaPeriodo extends Model
         'propina_repartida', 'retencion_monto', 'retencion_pct',
         'excedente_vs_tabla', 'sobrante_generado', 'sobrante_aplicado_monto',
         'estado', 'planilla_id', 'elaborado_por', 'aprobado_por', 'aprobado_en', 'notas',
+        'venta_sin_iva', 'venta_escalon', 'puntos_tabla', 'puntos_efectivos', 'valor_punto_piso', 'total_fijas',
     ];
 
     protected $casts = [

@@ -14,6 +14,7 @@ class PropinaConfigSucursal extends Model
         'pct_propina_sobre_venta', 'pct_distribucion_empleados', 'monto_fijo_mensual',
         'dias_quincena_1', 'dias_quincena_2',
         'activa', 'notas',
+        'puntos_tabla', 'escalon_venta', 'pct_piso', 'quincenas_piso',
     ];
 
     protected $casts = [

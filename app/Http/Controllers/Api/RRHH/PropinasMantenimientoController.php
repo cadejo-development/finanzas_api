@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\RRHH;
 
 use App\Models\RRHH\PropinaAdicionalConfig;
 use App\Models\RRHH\PropinaConfigSucursal;
+use App\Models\RRHH\PropinaFija;
 use App\Models\RRHH\PropinaPuntosEmpleado;
 use App\Models\RRHH\PropinaPuntosCargo;
 use Illuminate\Http\JsonResponse;
@@ -40,6 +41,10 @@ class PropinasMantenimientoController extends RRHHBaseController
             'pct_propina_sobre_venta'    => 'required|numeric|min:0|max:1',
             'pct_distribucion_empleados' => 'required|numeric|min:0|max:1',
             'monto_fijo_mensual'         => 'nullable|numeric|min:0',
+            'puntos_tabla'               => 'nullable|numeric|min:0|max:999',
+            'escalon_venta'              => 'nullable|numeric|min:0',
+            'pct_piso'                   => 'nullable|numeric|min:0|max:1',
+            'quincenas_piso'             => 'nullable|integer|min:1|max:24',
             'dias_quincena_1'            => 'required|integer|min:1|max:16',
             'dias_quincena_2'            => 'required|integer|min:1|max:16',
             'activa'                     => 'boolean',
@@ -58,6 +63,10 @@ class PropinasMantenimientoController extends RRHHBaseController
             'pct_propina_sobre_venta'    => 'required|numeric|min:0|max:1',
             'pct_distribucion_empleados' => 'required|numeric|min:0|max:1',
             'monto_fijo_mensual'         => 'nullable|numeric|min:0',
+            'puntos_tabla'               => 'nullable|numeric|min:0|max:999',
+            'escalon_venta'              => 'nullable|numeric|min:0',
+            'pct_piso'                   => 'nullable|numeric|min:0|max:1',
+            'quincenas_piso'             => 'nullable|integer|min:1|max:24',
             'dias_quincena_1'            => 'required|integer|min:1|max:16',
             'dias_quincena_2'            => 'required|integer|min:1|max:16',
             'activa'                     => 'boolean',
@@ -275,6 +284,98 @@ class PropinasMantenimientoController extends RRHHBaseController
     public function destroyFlujo(int $id): JsonResponse
     {
         DB::connection('rrhh')->table('propina_flujos_sucursal')->where('id', $id)->delete();
+        return response()->json(['success' => true]);
+    }
+
+    // ─── Propinas fijas por plaza o persona ──────────────────────────────────
+    // Monto mensual (la mitad por quincena, proporcional a días). Se paga primero de la bolsa
+    // de la sucursal y la persona no lleva puntos. La de persona tiene prioridad sobre la de plaza.
+
+    public function getFijas(): JsonResponse
+    {
+        $regs = PropinaFija::orderByDesc('activo')->orderByDesc('fecha_desde')->get();
+        $emps = DB::connection('pgsql')->table('empleados as e')
+            ->leftJoin('cargos as c', 'c.id', '=', 'e.cargo_id')
+            ->leftJoin('sucursales as s', 's.id', '=', 'e.sucursal_id')
+            ->whereIn('e.id', $regs->pluck('empleado_id')->filter()->unique())
+            ->get(['e.id', 'e.codigo', 'e.nombres', 'e.apellidos', 'c.nombre as cargo', 's.nombre as sucursal'])->keyBy('id');
+        $plazas = DB::connection('pgsql')->table('plazas as p')
+            ->leftJoin('cargos as c', 'c.id', '=', 'p.cargo_id')
+            ->whereIn('p.id', $regs->pluck('plaza_id')->filter()->unique())
+            ->get(['p.id', 'p.codigo', 'c.nombre as cargo'])->keyBy('id');
+        $ocupantes = DB::connection('pgsql')->table('empleados')->where('activo', true)
+            ->whereIn('plaza_id', $regs->pluck('plaza_id')->filter()->unique())
+            ->get(['plaza_id', 'codigo', 'nombres', 'apellidos'])->keyBy('plaza_id');
+
+        $data = $regs->map(function ($r) use ($emps, $plazas, $ocupantes) {
+            $e = $r->empleado_id ? ($emps[$r->empleado_id] ?? null) : null;
+            $p = $r->plaza_id ? ($plazas[$r->plaza_id] ?? null) : null;
+            $o = $r->plaza_id ? ($ocupantes[$r->plaza_id] ?? null) : null;
+            return array_merge($r->toArray(), [
+                'tipo'            => $r->empleado_id ? 'persona' : 'plaza',
+                'empleado_codigo' => $e?->codigo,
+                'empleado_nombre' => $e ? trim($e->nombres . ' ' . $e->apellidos) : null,
+                'plaza_codigo'    => $p?->codigo,
+                'cargo'           => $e?->cargo ?? $p?->cargo,
+                'sucursal'        => $e?->sucursal,
+                'ocupante'        => $o ? trim($o->codigo . ' — ' . $o->nombres . ' ' . $o->apellidos) : null,
+            ]);
+        });
+        return response()->json(['success' => true, 'data' => $data]);
+    }
+
+    /** Valida y resuelve código de empleado o de plaza → ids. */
+    private function datosFija(Request $request): array
+    {
+        $v = $request->validate([
+            'empleado_codigo' => 'nullable|string|max:20',
+            'plaza_codigo'    => 'nullable|string|max:30',
+            'monto_mensual'   => 'required|numeric|min:0.01',
+            'fecha_desde'     => 'required|date',
+            'fecha_hasta'     => 'nullable|date|after_or_equal:fecha_desde',
+            'activo'          => 'boolean',
+            'motivo'          => 'nullable|string|max:300',
+        ]);
+        $emp = trim((string) ($v['empleado_codigo'] ?? ''));
+        $pla = trim((string) ($v['plaza_codigo'] ?? ''));
+        if (($emp === '') === ($pla === '')) {
+            abort(response()->json(['success' => false, 'message' => 'Indica el código de la persona o el de la plaza (solo uno).'], 422));
+        }
+        $empleadoId = null; $plazaId = null;
+        if ($emp !== '') {
+            $empleadoId = DB::connection('pgsql')->table('empleados')->where('codigo', $emp)->orderByDesc('activo')->value('id');
+            if (!$empleadoId) abort(response()->json(['success' => false, 'message' => "No existe la persona con código {$emp}."], 422));
+        } else {
+            $plazaId = DB::connection('pgsql')->table('plazas')->whereRaw('UPPER(codigo) = ?', [strtoupper($pla)])->value('id');
+            if (!$plazaId) abort(response()->json(['success' => false, 'message' => "No existe la plaza {$pla}."], 422));
+        }
+        return [
+            'empleado_id'   => $empleadoId,
+            'plaza_id'      => $plazaId,
+            'monto_mensual' => $v['monto_mensual'],
+            'fecha_desde'   => $v['fecha_desde'],
+            'fecha_hasta'   => $v['fecha_hasta'] ?? null,
+            'activo'        => $v['activo'] ?? true,
+            'motivo'        => $v['motivo'] ?? null,
+        ];
+    }
+
+    public function storeFija(Request $request): JsonResponse
+    {
+        $reg = PropinaFija::create($this->datosFija($request) + ['registrado_por' => auth()->id()]);
+        return response()->json(['success' => true, 'data' => $reg], 201);
+    }
+
+    public function updateFija(Request $request, int $id): JsonResponse
+    {
+        $reg = PropinaFija::findOrFail($id);
+        $reg->update($this->datosFija($request));
+        return response()->json(['success' => true, 'data' => $reg->fresh()]);
+    }
+
+    public function destroyFija(int $id): JsonResponse
+    {
+        PropinaFija::findOrFail($id)->delete();
         return response()->json(['success' => true]);
     }
 }
