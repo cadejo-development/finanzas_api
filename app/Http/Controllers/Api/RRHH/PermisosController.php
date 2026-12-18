@@ -14,6 +14,26 @@ class PermisosController extends RRHHBaseController
 {
     use \App\Http\Controllers\Api\RRHH\Traits\RRHHCapturesExceptions;
 
+    /** Permisos personales (con goce), sin goce y Días Cadejo: los aprueba SOLO el jefe inmediato. */
+    private const CAT_JEFE_INMEDIATO = ['personal', 'sin_goce', 'cadejo'];
+
+    /** ¿Puede el usuario actual aprobar/rechazar este permiso de jefe inmediato? */
+    private function esJefeInmediatoDe(Permiso $permiso): bool
+    {
+        $miId = null;
+        try { $miId = $this->getJefeEmpleado()->id; } catch (\Throwable) {}
+        $jefeId = $this->getJefeDepartamento((int) $permiso->empleado_id) ?? ($permiso->jefe_id ? (int) $permiso->jefe_id : null);
+        if ($miId && $jefeId && (int) $jefeId === (int) $miId) return true;
+        // Sin jefe identificado, o jefe sin usuario en el portal: lo resuelve RRHH para que no quede trabado
+        if (($this->esAdminRrhh() || $this->esAnalistaRrhh())) {
+            if (!$jefeId) return true;
+            return !\Illuminate\Support\Facades\DB::connection('pgsql')->table('empleados as e')
+                ->join('users as u', 'u.id', '=', 'e.user_id')
+                ->where('e.id', $jefeId)->where('e.activo', true)->whereNotNull('u.email')->exists();
+        }
+        return false;
+    }
+
     /**
      * Lista permisos del equipo del jefe.
      * GET /api/rrhh/permisos
@@ -79,12 +99,23 @@ class PermisosController extends RRHHBaseController
             //   - Empleado/jefe creando propio permiso → jefe_id = jefe del departamento/padre
             $aprobadorId = $this->getAprobadorPara($validated['empleado_id']) ?? $jefe->id;
 
+            // Personal / sin goce / Cadejo: el aprobador es siempre el jefe inmediato del colaborador.
+            // Si lo registra otra persona (RRHH, Operaciones, un jefe de más arriba) queda pendiente para él.
+            $tipoSel = TipoPermiso::find($validated['tipo_permiso_id']);
+            $soloJefeInmediato = in_array($tipoSel?->categoria, self::CAT_JEFE_INMEDIATO, true);
+            $jefeInmediatoId = $soloJefeInmediato ? $this->getJefeDepartamento((int) $validated['empleado_id']) : null;
+            if ($jefeInmediatoId) $aprobadorId = $jefeInmediatoId;
+
             // estadoParaEmpleado() determina el estado inicial según quién crea y para quién:
             //   - Jefatura para subordinado → 'aprobado' (el jefe es el aprobador)
             //   - Empleado para sí mismo    → 'pendiente' (espera al jefe)
             //   - Jefe para sí mismo        → 'pendiente' (espera al jefe padre)
             //   - rrhh_admin / analista     → 'aprobado' (autoridad máxima)
             $estadoInicial = $this->estadoParaEmpleado($validated['empleado_id'], $aprobadorId);
+            if ($soloJefeInmediato) {
+                $esPropio = $this->esEmpleadoPropio((int) $validated['empleado_id']);
+                $estadoInicial = (!$esPropio && $jefeInmediatoId && (int) $jefeInmediatoId === (int) $jefe->id) ? 'aprobado' : 'pendiente';
+            }
 
             $permiso = Permiso::create(array_merge($validated, [
                 'jefe_id'     => $aprobadorId,
@@ -111,7 +142,7 @@ class PermisosController extends RRHHBaseController
             ]);
 
             // Notificar al supervisor cuando el empleado registra su propia solicitud
-            if ($this->debeNotificar($validated['empleado_id'])) {
+            if ($this->debeNotificar($validated['empleado_id']) || ($soloJefeInmediato && $estadoInicial === 'pendiente')) {
                 $this->notificarSolicitud(
                     $validated['empleado_id'],
                     $tipoLabel,
@@ -189,6 +220,11 @@ class PermisosController extends RRHHBaseController
 
             if (isset($validated['estado']) && $validated['estado'] !== $permiso->estado && $this->esEmpleadoPropio($permiso->empleado_id)) {
                 return response()->json(['success' => false, 'message' => 'No puedes aprobar ni rechazar tu propia solicitud; le corresponde a tu jefe.'], 403);
+            }
+            if (isset($validated['estado']) && $validated['estado'] !== $permiso->estado
+                && in_array($permiso->tipoPermiso?->categoria, self::CAT_JEFE_INMEDIATO, true)
+                && !$this->esJefeInmediatoDe($permiso)) {
+                return response()->json(['success' => false, 'message' => 'Este permiso lo aprueba o rechaza únicamente el jefe inmediato del colaborador.'], 403);
             }
             if (isset($validated['estado']) && $validated['estado'] !== $permiso->estado && !$this->puedeResolver((int) $permiso->empleado_id, $permiso->jefe_id ? (int) $permiso->jefe_id : null)) {
                 return response()->json(['success' => false, 'message' => 'Esta solicitud la resuelve el jefe directo del colaborador. Puedes verla, pero no aprobarla ni rechazarla.'], 403);
