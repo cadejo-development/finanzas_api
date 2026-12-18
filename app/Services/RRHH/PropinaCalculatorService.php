@@ -310,22 +310,14 @@ class PropinaCalculatorService
         // Calcular puntos totales
         $puntosTotal = 0.0;
         $empDatos = [];
+        $excluidos = [];
 
         foreach ($empleados as $emp) {
-            // Propina fija (persona > plaza): no lleva puntos, se paga primero de la bolsa
-            $fija = $this->resolverFija((int) $emp->empleado_id, $desde);
-            if ($fija !== null) {
-                $diasMax = $this->diasMaxDisponibles($emp->empleado_id, $desde, $hasta);
-                if ($diasMax <= 0) continue;
-                $empDatos[] = ['empleado_id' => $emp->empleado_id, 'cargo_id' => $emp->cargo_id, 'puntos' => 0.0,
-                    'fuente' => 'fija', 'dias_max' => $diasMax, 'fija_mensual' => $fija];
-                continue;
-            }
             $puntoRes = $this->resolverPuntos($emp->empleado_id, $emp->cargo_id, $desde);
-            if ($puntoRes === null) continue; // Cargo/empleado no aplica propina
+            if ($puntoRes === null) { $excluidos[$emp->empleado_id] = 'Su cargo (' . $emp->cargo_nombre . ' #' . $emp->cargo_id . ') o un ajuste por persona no aplica propina'; continue; }
 
             $diasMax  = $this->diasMaxDisponibles($emp->empleado_id, $desde, $hasta);
-            if ($diasMax <= 0) continue; // No estuvo en el período
+            if ($diasMax <= 0) { $excluidos[$emp->empleado_id] = 'Sin días en el período (ingreso o salida)'; continue; }
 
             $puntosTotal += $puntoRes['puntos'];
             $empDatos[] = [
@@ -334,7 +326,8 @@ class PropinaCalculatorService
                 'puntos'      => $puntoRes['puntos'],
                 'fuente'      => $puntoRes['fuente'],
                 'dias_max'    => $diasMax,
-                'fija_mensual'=> null,
+                // Propina adicional fija mensual (persona > plaza): va ENCIMA de los puntos
+                'fija_mensual'=> $this->resolverFija((int) $emp->empleado_id, $desde),
             ];
         }
 
@@ -359,12 +352,7 @@ class PropinaCalculatorService
             $diasLab   = max(0, $emp['dias_max'] - $diasNoLab);
             $fraccion  = $diasQ > 0 ? min($diasLab, $diasQ) / $diasQ : 0.0;
             $empDatos[$i] += ['aus' => $aus, 'dias_no_lab' => $diasNoLab, 'dias_lab' => $diasLab, 'fraccion' => $fraccion];
-            if ($emp['fija_mensual'] !== null) {
-                $empDatos[$i]['fija_q'] = round(((float) $emp['fija_mensual'] / 2) * $fraccion, 2);
-                $totalFijas += $empDatos[$i]['fija_q'];
-            } else {
-                $puntosEfectivos += $emp['puntos'] * $fraccion;
-            }
+            $puntosEfectivos += $emp['puntos'] * $fraccion;
         }
 
         $puntosTabla = ($config && $config->puntos_tabla !== null) ? (float) $config->puntos_tabla : null;
@@ -374,8 +362,7 @@ class PropinaCalculatorService
             $divisor      = 0.0;
         } else {
             $propinaTabla = round($ventaEscalon * $pctPropina * $pctDist, 2);
-            // Las fijas se pagan primero; el resto se reparte por puntos.
-            $bolsaPuntos  = max(0.0, $propinaTabla - $totalFijas);
+            $bolsaPuntos  = $propinaTabla;
             // Divisor = el mayor entre la tabla y los puntos efectivos: con vacantes no se infla el punto
             // (lo no repartido va al fondo); con temporales de más, la bolsa alcanza para todos.
             $divisor      = max($puntosTabla ?? 0.0, $puntosEfectivos);
@@ -414,10 +401,7 @@ class PropinaCalculatorService
         foreach ($empDatos as $emp) {
             $diasLab = $emp['dias_lab'];
             $sobranteAplic = 0.0;
-            if ($emp['fija_mensual'] !== null) {
-                $propinaDiaria = $diasQ > 0 ? round(((float) $emp['fija_mensual'] / 2) / $diasQ, 4) : 0.0;
-                $propinaQ      = $emp['fija_q'];
-            } elseif ($fijoMensual > 0) {
+            if ($fijoMensual > 0) {
                 $propinaDiaria = $diasQ > 0 ? round($fijoQuincena / $diasQ, 4) : 0.0;
                 $propinaQ      = $diasQ > 0 ? round($fijoQuincena * $emp['fraccion'], 2) : 0.0;
             } else {
@@ -427,9 +411,16 @@ class PropinaCalculatorService
             }
             $pagadoDeBolsa   += $propinaQ;
             $complementoReal += $sobranteAplic;
-            $adicional      = isset($adicionalPersona[$emp['empleado_id']])
-                ? (float) $adicionalPersona[$emp['empleado_id']]
-                : $this->resolverAdicional($emp['cargo_id'], $periodo->sucursal_id);
+            // Adicional: la cargada para esta quincena > la fija mensual de la persona/plaza (mitad por quincena,
+            // completa como en el Excel) > la configurada por cargo/sucursal
+            if (isset($adicionalPersona[$emp['empleado_id']])) {
+                $adicional = (float) $adicionalPersona[$emp['empleado_id']];
+            } elseif ($emp['fija_mensual'] !== null) {
+                $adicional = round((float) $emp['fija_mensual'] / 2, 2);
+                $totalFijas += $adicional;
+            } else {
+                $adicional = $this->resolverAdicional($emp['cargo_id'], $periodo->sucursal_id);
+            }
             $total          = round($propinaQ + $sobranteAplic + $adicional, 2);
 
             $totalRepartido += $total;
@@ -453,11 +444,19 @@ class PropinaCalculatorService
             );
         }
 
+        // Líneas de cálculos anteriores de personas que ya no entran: quedan fuera del pago, con el motivo
+        $ids = array_column($empDatos, 'empleado_id');
+        PropinaDetalle::where('periodo_id', $periodo->id)->whereNotIn('empleado_id', $ids ?: [0])->get()
+            ->each(fn ($d) => $d->update([
+                'incluido' => false,
+                'notas'    => 'Fuera del cálculo: ' . ($excluidos[$d->empleado_id] ?? 'ya no pertenece a la sucursal en este período'),
+            ]));
+
         // Totales del período
         $recolectada = (float) $periodo->propina_total_recolectada;
         $retencion   = round($recolectada - $totalRepartido, 2);
         $excedente   = round($totalRepartido - $propinaTabla, 2);
-        // Al fondo: la bolsa completa (sin escalón) menos lo pagado de ella (puntos + fijas).
+        // Al fondo: la bolsa completa (sin escalón) menos lo pagado por puntos.
         // Incluye lo de arriba del escalón, vacantes (tabla > puntos efectivos) y días no laborados.
         $sobrGen     = $fijoMensual > 0 ? 0.0 : max(0.0, round($bolsaCompleta - $pagadoDeBolsa, 2));
 
